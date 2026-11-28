@@ -57,7 +57,6 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
   const [reportTarget, setReportTarget] = useState<Task | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [payingTaskId, setPayingTaskId] = useState<string | null>(null);
-  const [paymentError, setPaymentError] = useState('');
 
   const handlePayEscrow = async (
     e: React.MouseEvent<HTMLButtonElement>,
@@ -68,7 +67,6 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
     if (payingTaskId) return;
     const pricePi = Number(task.pricePi ?? task.payPerWorker);
     setPayingTaskId(task.id);
-    setPaymentError('');
     try {
       await payForTask({
         taskId: task.id,
@@ -80,12 +78,12 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
       showToast(successMsg, 'success');
       window.alert(successMsg);
     } catch (err: unknown) {
-      console.error(err);
-      const msg = err instanceof Error ? err.message : String(err || 'Unknown Pi error');
-      const errorMsg = msg.startsWith('Old payment cancelled') ? msg : `Payment failed: ${msg}`;
-      setPaymentError(errorMsg);
-      showToast(errorMsg, 'error');
-      window.alert(errorMsg);
+      console.log('Task payment error:', err);
+      const alertMsg =
+        err instanceof Error && err.message === 'Server approval timed out'
+          ? 'Server approval timed out'
+          : 'Tap Pay again for fresh payment';
+      window.alert(alertMsg);
     } finally {
       setPayingTaskId(null);
     }
@@ -228,12 +226,6 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
               ))}
             </div>
           </div>
-
-          {paymentError && (
-            <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs font-semibold text-rose-700">
-              {paymentError}
-            </div>
-          )}
 
           {filteredTasks.length === 0 ? (
             <div className="rounded-2xl bg-white border border-[#E7E3EE] p-10 text-center">
@@ -475,9 +467,10 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                 </div>
               </div>
 
-              {paymentError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs font-semibold text-rose-700">
-                  {paymentError}
+              {user?.piAuthenticated && (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>PI VERIFIED TESTNET</span>
                 </div>
               )}
 
@@ -682,12 +675,23 @@ export const PostTaskPage: React.FC = () => {
         simulateFailure,
       });
       if (res.ok) {
+        window.alert('Payment held in escrow!');
         setStep('success');
       } else {
-        setErrorMsg(res.message);
+        console.log('PostTask payment error:', res.message);
+        window.alert(
+          res.message === 'Server approval timed out'
+            ? 'Server approval timed out'
+            : 'Tap Pay again for fresh payment'
+        );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Pi payment failed.');
+      console.log('PostTask payment exception:', err);
+      window.alert(
+        err instanceof Error && err.message === 'Server approval timed out'
+          ? 'Server approval timed out'
+          : 'Tap Pay again for fresh payment'
+      );
     } finally {
       setPaying(false);
     }
@@ -881,10 +885,15 @@ export const PostTaskPage: React.FC = () => {
             </div>
           </div>
 
-          {!user?.piAuthenticated && (
+          {user?.piAuthenticated ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>PI VERIFIED TESTNET</span>
+            </div>
+          ) : (
             <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs font-bold text-amber-900">
-                Please Login with Pi first before submitting an Escrow payment.
+                Pi Browser will authenticate your Pi account automatically when you tap Pay.
               </p>
               <button
                 type="button"
@@ -907,16 +916,10 @@ export const PostTaskPage: React.FC = () => {
             <span>Test safeguard: Simulate Pi payment failure (verifies task is NOT posted)</span>
           </label>
 
-          {errorMsg && (
-            <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 text-xs font-semibold text-rose-700">
-              {errorMsg}
-            </div>
-          )}
-
           <div className="flex flex-col sm:flex-row gap-3">
             <button
               type="button"
-              disabled={!user?.piAuthenticated || paying}
+              disabled={paying}
               onClick={() => void handlePayWithPi()}
               className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
             >
@@ -934,11 +937,7 @@ export const PostTaskPage: React.FC = () => {
               ) : (
                 <>
                   <ShieldCheck className="w-4 h-4 text-[#FFC107]" />
-                  <span>
-                    {user?.piAuthenticated
-                      ? 'Pay with Pi — Lock Funds in Escrow & Post Task'
-                      : 'Please Login with Pi first'}
-                  </span>
+                  <span>Pay with Pi — Lock Funds in Escrow &amp; Post Task</span>
                 </>
               )}
             </button>

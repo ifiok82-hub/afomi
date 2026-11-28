@@ -252,11 +252,16 @@ export const SubscriptionsPage: React.FC = () => {
               </span>
             </p>
 
-            {!user?.piAuthenticated && (
+            {user?.piAuthenticated ? (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>PI VERIFIED TESTNET</span>
+              </div>
+            ) : (
               <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs text-amber-900 font-semibold">
                   <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
-                  <span>Please Login with Pi first to lock subscription funds on Testnet.</span>
+                  <span>Pi Wallet will prompt automatically when you tap Approve &amp; Lock.</span>
                 </div>
                 <button
                   type="button"
@@ -272,17 +277,31 @@ export const SubscriptionsPage: React.FC = () => {
             <div className="flex gap-3">
               <button
                 type="button"
-                disabled={!user?.piAuthenticated || submitting}
-                onClick={async () => {
+                disabled={submitting}
+                onClick={async (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
                   if (submitting) return;
                   setSubmitting(true);
                   try {
                     const res = await subscribeWithEscrow(approvingPlan.id);
-                    if (res.ok) setApprovingPlan(null);
+                    if (res.ok) {
+                      window.alert('Payment held in escrow!');
+                      setApprovingPlan(null);
+                    } else {
+                      console.log('Subscription payment error:', res.message);
+                      window.alert(
+                        res.message === 'Server approval timed out'
+                          ? 'Server approval timed out'
+                          : 'Tap Pay again for fresh payment'
+                      );
+                    }
                   } catch (err) {
-                    showToast(
-                      err instanceof Error ? err.message : 'Subscription payment failed.',
-                      'error'
+                    console.log('Subscription payment exception:', err);
+                    window.alert(
+                      err instanceof Error && err.message === 'Server approval timed out'
+                        ? 'Server approval timed out'
+                        : 'Tap Pay again for fresh payment'
                     );
                   } finally {
                     setSubmitting(false);
@@ -292,11 +311,9 @@ export const SubscriptionsPage: React.FC = () => {
               >
                 {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>
-                  {!user?.piAuthenticated
-                    ? 'Please Login with Pi first'
-                    : submitting
-                      ? paymentPhase || 'Verifying on Pi Testnet...'
-                      : `Approve & Lock ${approvingPlan.pricePi.toFixed(2)} Pi`}
+                  {submitting
+                    ? paymentPhase || 'Verifying on Pi Testnet...'
+                    : `Approve & Lock ${approvingPlan.pricePi.toFixed(2)} Pi`}
                 </span>
               </button>
               <button

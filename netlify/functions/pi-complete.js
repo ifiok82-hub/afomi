@@ -1,5 +1,5 @@
 const PI_API_BASE = 'https://api.minepi.com/v2/payments';
-const TIMEOUT = 8000;
+const TIMEOUT = 4200;
 
 function jsonResponse(statusCode, body) {
   return {

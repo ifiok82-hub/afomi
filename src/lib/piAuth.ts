@@ -5,14 +5,17 @@ declare global {
       authenticate: (
         scopes: string[],
         onIncompletePaymentFound: (payment: any) => void
-      ) => Promise<{ accessToken?: string }>;
+      ) => Promise<{
+        accessToken?: string;
+        user?: { uid?: string; username?: string };
+      }>;
       createPayment?: (
         paymentData: { amount: number; memo: string; metadata: Record<string, unknown> },
         callbacks: {
           onReadyForServerApproval: (paymentId: string) => void | Promise<void>;
           onReadyForServerCompletion: (paymentId: string, txid: string) => void | Promise<void>;
           onCancel: (paymentId: string) => void;
-          onError: (error: Error, payment?: { identifier?: string }) => void;
+          onError: (error: unknown, payment?: { identifier?: string }) => void;
         }
       ) => void;
     };
@@ -23,7 +26,12 @@ declare global {
 const APP_STUDIO_LOGIN =
   'https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login';
 
-export type PiSession = { sessionToken: string; uid: string; username: string };
+export type PiSession = {
+  sessionToken: string;
+  uid: string;
+  username: string;
+  accessToken?: string;
+};
 
 let piInitPromise: Promise<void> | null = null;
 
@@ -73,7 +81,7 @@ export function onIncompletePaymentFound(payment: {
 
 let piLoginInFlight: Promise<PiSession> | null = null;
 
-export async function signInWithPi(): Promise<PiSession> {
+export async function afomiPiLogin(): Promise<PiSession> {
   if (piLoginInFlight) return piLoginInFlight;
   piLoginInFlight = (async () => {
     await initPi();
@@ -82,38 +90,45 @@ export async function signInWithPi(): Promise<PiSession> {
 
     const auth = await Pi.authenticate(['username', 'payments'], onIncompletePaymentFound);
     const accessToken = auth?.accessToken;
+    const sdkUid = auth?.user?.uid ? String(auth.user.uid) : '';
+    const sdkUsername = auth?.user?.username ? String(auth.user.username) : '';
     if (!accessToken) throw new Error('No accessToken returned by Pi authentication');
 
+    // App Studio verification is non-blocking: failures only log to console and never block Pay
+    let sessionToken = `pi_sdk_${Date.now()}`;
+    let appStudioUid = '';
+    let appStudioUsername = '';
+
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9000);
-    let res: Response;
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      res = await fetch(APP_STUDIO_LOGIN, {
+      const res = await fetch(APP_STUDIO_LOGIN, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({ accessToken }),
       });
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('App Studio login timed out. Please try again.');
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data?.sessionToken) sessionToken = String(data.sessionToken);
+        if (data?.user?.uid) appStudioUid = String(data.user.uid);
+        if (data?.user?.username) appStudioUsername = String(data.user.username);
+      } else {
+        console.log('AppStudio auth failed', res.status);
       }
-      throw err;
+    } catch (err) {
+      console.log('AppStudio auth failed', err);
     } finally {
       clearTimeout(timer);
     }
 
-    if (!res.ok) throw new Error('App Studio login failed: ' + res.status);
-
-    const data = await res.json();
-    const sessionToken = data?.sessionToken as string | undefined;
-    const uid = data?.user?.uid as string | undefined;
-    const username = data?.user?.username as string | undefined;
-    if (!sessionToken || !uid || !username) {
-      throw new Error('Invalid App Studio response');
+    const uid = sdkUid || appStudioUid;
+    const username = sdkUsername || appStudioUsername;
+    if (!uid || !username) {
+      throw new Error('Pi authentication did not return uid/username');
     }
 
-    const session: PiSession = { sessionToken, uid, username };
+    const session: PiSession = { sessionToken, uid, username, accessToken };
     window.__AFOMI_PI_SESSION__ = session;
     return session;
   })();
@@ -125,8 +140,12 @@ export async function signInWithPi(): Promise<PiSession> {
   }
 }
 
+export async function signInWithPi(): Promise<PiSession> {
+  return afomiPiLogin();
+}
+
 export async function loginWithPi(): Promise<PiSession> {
-  return signInWithPi();
+  return afomiPiLogin();
 }
 
 export function getPiSession(): PiSession | null {

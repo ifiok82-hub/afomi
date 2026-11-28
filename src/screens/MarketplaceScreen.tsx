@@ -69,7 +69,6 @@ export const MarketplaceScreen: React.FC<{
   const [reportTarget, setReportTarget] = useState<Product | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [paying, setPaying] = useState(false);
-  const [paymentError, setPaymentError] = useState('');
 
   const isCartOpen = cartDrawerOpen || localCartOpen;
   const closeCart = () => {
@@ -108,7 +107,6 @@ export const MarketplaceScreen: React.FC<{
     e.stopPropagation();
     if (paying) return;
     setPaying(true);
-    setPaymentError('');
     try {
       const res = await checkoutCartWithEscrow();
       if (res.ok) {
@@ -117,19 +115,20 @@ export const MarketplaceScreen: React.FC<{
         closeCart();
         setTab('orders');
       } else {
-        const errText = res.message.startsWith('Old payment cancelled')
-          ? res.message
-          : `Payment failed: ${res.message}`;
-        setPaymentError(errText);
-        window.alert(errText);
+        console.log('Checkout payment error:', res.message);
+        window.alert(
+          res.message === 'Server approval timed out'
+            ? 'Server approval timed out'
+            : 'Tap Pay again for fresh payment'
+        );
       }
     } catch (err: unknown) {
-      console.error(err);
-      const msg = err instanceof Error ? err.message : String(err || 'Unknown Pi error');
-      const errorMsg = msg.startsWith('Old payment cancelled') ? msg : `Payment failed: ${msg}`;
-      setPaymentError(errorMsg);
-      showToast(errorMsg, 'error');
-      window.alert(errorMsg);
+      console.log('Checkout payment error:', err);
+      window.alert(
+        err instanceof Error && err.message === 'Server approval timed out'
+          ? 'Server approval timed out'
+          : 'Tap Pay again for fresh payment'
+      );
     } finally {
       setPaying(false);
     }
@@ -143,7 +142,6 @@ export const MarketplaceScreen: React.FC<{
     e.stopPropagation();
     if (paying) return;
     setPaying(true);
-    setPaymentError('');
     try {
       await payForProduct({
         productId: product.id,
@@ -157,12 +155,12 @@ export const MarketplaceScreen: React.FC<{
       setSelectedProduct(null);
       setTab('orders');
     } catch (err: unknown) {
-      console.error(err);
-      const msg = err instanceof Error ? err.message : String(err || 'Unknown Pi error');
-      const errorMsg = msg.startsWith('Old payment cancelled') ? msg : `Payment failed: ${msg}`;
-      setPaymentError(errorMsg);
-      showToast(errorMsg, 'error');
-      window.alert(errorMsg);
+      console.log('Product payment error:', err);
+      window.alert(
+        err instanceof Error && err.message === 'Server approval timed out'
+          ? 'Server approval timed out'
+          : 'Tap Pay again for fresh payment'
+      );
     } finally {
       setPaying(false);
     }
@@ -476,9 +474,16 @@ export const MarketplaceScreen: React.FC<{
                 <p className="text-sm text-[#645E72] mt-3 leading-relaxed">{selectedProduct.description}</p>
               </div>
 
-              {!user?.piAuthenticated && (
+              {user?.piAuthenticated ? (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>PI VERIFIED TESTNET</span>
+                </div>
+              ) : (
                 <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <span className="text-xs font-bold text-amber-900">Please Login with Pi first to pay.</span>
+                  <span className="text-xs font-bold text-amber-900">
+                    Pi Wallet opens automatically when you tap Buy Now.
+                  </span>
                   <button
                     type="button"
                     disabled={piAuthLoading}
@@ -487,12 +492,6 @@ export const MarketplaceScreen: React.FC<{
                   >
                     {piAuthLoading ? 'Connecting...' : 'Login with Pi'}
                   </button>
-                </div>
-              )}
-
-              {paymentError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs font-semibold text-rose-700">
-                  {paymentError}
                 </div>
               )}
 
@@ -619,24 +618,24 @@ export const MarketplaceScreen: React.FC<{
                     {cartTotalPi.toFixed(2)} Pi (₦{Math.round(cartTotalPi * nairaRate).toLocaleString()})
                   </span>
                 </div>
-                {!user?.piAuthenticated && (
+                {user?.piAuthenticated ? (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>PI VERIFIED TESTNET</span>
+                  </div>
+                ) : (
                   <button
                     type="button"
                     disabled={piAuthLoading}
                     onClick={() => void loginWithPi()}
                     className="w-full min-h-[42px] rounded-xl bg-[#FFC107] text-[#2B1F00] font-bold text-xs cursor-pointer"
                   >
-                    {piAuthLoading ? 'Connecting Pi Testnet...' : 'Login with Pi first'}
+                    {piAuthLoading ? 'Connecting Pi Testnet...' : 'Login with Pi'}
                   </button>
-                )}
-                {paymentError && (
-                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs font-semibold text-rose-700">
-                    {paymentError}
-                  </div>
                 )}
                 <button
                   type="button"
-                  disabled={!user?.piAuthenticated || paying}
+                  disabled={paying}
                   onClick={(e) => void handleCheckout(e)}
                   className="w-full min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
@@ -648,9 +647,7 @@ export const MarketplaceScreen: React.FC<{
                   ) : (
                     <>
                       <Lock className="w-4 h-4 text-[#FFC107]" />
-                      <span>
-                        {user?.piAuthenticated ? 'Pay with Pi (Lock in Escrow)' : 'Please Login with Pi first'}
-                      </span>
+                      <span>Pay with Pi (Lock in Escrow)</span>
                     </>
                   )}
                 </button>

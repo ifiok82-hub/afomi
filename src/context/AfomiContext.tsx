@@ -17,7 +17,7 @@ import {
   INITIAL_WALLET_TRANSACTIONS,
   PI_TO_NAIRA_RATE,
 } from '../data/seedData';
-import { initPi, signInWithPi, signOutPi } from '../lib/piAuth';
+import { afomiPiLogin, initPi, signOutPi } from '../lib/piAuth';
 import { checkServerIncompletePayments, executePiPayment } from '../lib/piPayments';
 import { sanitizeText, validatePiAmount, validateRequired, validateWorkersCount } from '../lib/validation';
 import {
@@ -408,7 +408,7 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setState((prev) => {
       const nextUser: UserProfile = {
         ...(prev.user || DEFAULT_USER),
-        name: prev.user?.name || 'Amara Nwosu',
+        name: prev.user?.name && prev.user.name !== 'Guest User' ? prev.user.name : formattedUsername,
         piAuthenticated: true,
         piUid: cleanUid,
         piUsername: formattedUsername,
@@ -437,13 +437,13 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const loginWithPi = async (): Promise<{ ok: boolean; error?: string }> => {
     setState((prev) => ({ ...prev, piAuthLoading: true }));
     try {
-      const session = await signInWithPi();
+      const session = await afomiPiLogin();
       applyVerifiedPiIdentity(session.uid, session.username);
       return { ok: true };
     } catch (err) {
       setState((prev) => ({ ...prev, piAuthLoading: false }));
       const message = err instanceof Error ? err.message : 'Pi authentication failed or cancelled.';
-      showToast(message || 'Pi authentication failed or cancelled.', 'error');
+      console.log('Pi login failed:', message);
       return { ok: false, error: message || 'Pi authentication cancelled.' };
     }
   };
@@ -529,11 +529,6 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // === CORE TASK ESCROW (WITH BACKEND-VERIFIED PI TESTNET FLOW) ===
   const postTaskWithEscrow = async (payload: PostTaskPayload) => {
-    if (!state.user?.piAuthenticated) {
-      showToast('Please Login with Pi first before paying.', 'error');
-      return { ok: false, message: 'Please Login with Pi first.' };
-    }
-
     const titleErr = validateRequired(payload.title, 'Task title');
     if (titleErr) return { ok: false, message: titleErr };
     const payErr = validatePiAmount(payload.payPerWorker, 'Pay per worker');
@@ -554,14 +549,13 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       amount: totalToLock,
       memo: `AFOMI Task Escrow: ${cleanTitle}`,
       metadata: { type: 'task', id: newTaskId, workers: payload.totalWorkers },
-      userUid: state.user.piUid,
-      piUsername: state.user.piUsername,
       simulateFailure: payload.simulateFailure,
       onPhase: (phase) => setState((prev) => ({ ...prev, paymentPhase: phase })),
     });
     setState((prev) => ({ ...prev, paymentPhase: null }));
 
     if (!paymentOutcome.ok) {
+      console.log('Task payment failed:', paymentOutcome.error);
       setState((prev) => ({
         ...prev,
         walletTransactions: [
@@ -576,8 +570,7 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...prev.walletTransactions,
         ],
       }));
-      showToast(paymentOutcome.error || 'Pi payment failed. Task was NOT posted.', 'error');
-      return { ok: false, message: paymentOutcome.error || 'Pi payment failed. Task was NOT posted.' };
+      return { ok: false, message: paymentOutcome.error || 'Tap Pay again for fresh payment' };
     }
 
     const newTask: Task = {
@@ -911,17 +904,12 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     clearCartAfter: boolean,
     simulateFailure = false
   ) => {
-    if (!state.user?.piAuthenticated) {
-      showToast('Please Login with Pi first before checking out.', 'error');
-      return { ok: false, message: 'Please Login with Pi first.' };
-    }
     const total = Number(
       items.reduce((sum, item) => sum + item.product.pricePi * item.quantity, 0).toFixed(2)
     );
     if (total <= 0) return { ok: false, message: 'Cart is empty.' };
     const amtErr = validatePiAmount(total, 'Order total');
     if (amtErr) {
-      showToast(amtErr, 'error');
       return { ok: false, message: amtErr };
     }
 
@@ -930,14 +918,13 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       amount: total,
       memo: `AFOMI Marketplace Escrow (${items.length} item${items.length > 1 ? 's' : ''})`,
       metadata: { type: 'market', id: orderBatchId, itemCount: items.length },
-      userUid: state.user.piUid,
-      piUsername: state.user.piUsername,
       simulateFailure,
       onPhase: (phase) => setState((prev) => ({ ...prev, paymentPhase: phase })),
     });
     setState((prev) => ({ ...prev, paymentPhase: null }));
 
     if (!paymentOutcome.ok) {
+      console.log('Marketplace payment failed:', paymentOutcome.error);
       showToast(paymentOutcome.error || 'Payment failed or cancelled. Order NOT placed.', 'error');
       return { ok: false, message: paymentOutcome.error || 'Payment failed.' };
     }
@@ -1132,10 +1119,6 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // === SUBSCRIPTION ESCROW ===
   const subscribeWithEscrow = async (planId: string) => {
-    if (!state.user?.piAuthenticated) {
-      showToast('Please Login with Pi first before subscribing.', 'error');
-      return { ok: false, message: 'Please Login with Pi first.' };
-    }
     const plan = state.subscriptionPlans.find((p) => p.id === planId);
     if (!plan) return { ok: false, message: 'Subscription plan not found.' };
 
@@ -1147,15 +1130,13 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       amount: plan.pricePi,
       memo: `AFOMI Subscription Escrow: ${plan.title}`,
       metadata: { type: 'subscription', id: subId, planId: plan.id },
-      userUid: state.user.piUid,
-      piUsername: state.user.piUsername,
       onPhase: (phase) => setState((prev) => ({ ...prev, paymentPhase: phase })),
     });
     setState((prev) => ({ ...prev, paymentPhase: null }));
 
     if (!paymentOutcome.ok) {
-      showToast(paymentOutcome.error || 'Pi payment cancelled. Subscription not activated.', 'error');
-      return { ok: false, message: paymentOutcome.error || 'Payment failed.' };
+      console.log('Subscription payment failed:', paymentOutcome.error);
+      return { ok: false, message: paymentOutcome.error || 'Tap Pay again for fresh payment' };
     }
 
     const fee = Number((plan.pricePi * feeRate).toFixed(2));
