@@ -3,7 +3,7 @@ import { validateCatalogAmount } from './_catalog.ts';
 import { getServerPiApiKey, sanitizeString } from './_store.ts';
 
 const PI_API_BASE = 'https://api.minepi.com/v2/payments';
-const APPROVE_TIMEOUT_MS = 3900;
+const APPROVE_TIMEOUT_MS = 4000;
 
 export async function handlePiApprove(req: Request, res: Response) {
   if (req.method && req.method !== 'POST') {
@@ -21,9 +21,10 @@ export async function handlePiApprove(req: Request, res: Response) {
       unknown
     >;
     const paymentId = sanitizeString(body.paymentId, 128);
+    const payerUid = sanitizeString(body.payerUid, 128);
     const productId = sanitizeString(body.productId ?? body.taskId ?? body.itemId, 128);
     const itemType = sanitizeString(body.itemType, 64);
-    const bodyAmount =
+    const expectedAmount =
       body.amount !== undefined && body.amount !== null ? Number(body.amount) : undefined;
     const baseAmount =
       body.baseAmount !== undefined && body.baseAmount !== null
@@ -37,23 +38,6 @@ export async function handlePiApprove(req: Request, res: Response) {
         error: 'Invalid or missing paymentId.',
         details: null,
       });
-    }
-
-    if (bodyAmount !== undefined) {
-      const preCheck = validateCatalogAmount({
-        productId,
-        itemType,
-        baseAmount,
-        amount: bodyAmount,
-      });
-      if (!preCheck.ok) {
-        return res.status(400).json({
-          ok: false,
-          piStatus: 400,
-          error: preCheck.error || 'Invalid payment amount.',
-          details: null,
-        });
-      }
     }
 
     const apiKey = getServerPiApiKey();
@@ -80,6 +64,7 @@ export async function handlePiApprove(req: Request, res: Response) {
             Authorization: `Key ${apiKey}`,
             'Content-Type': 'application/json',
           },
+          body: JSON.stringify({}),
           signal: controller.signal,
         }
       );
@@ -130,6 +115,35 @@ export async function handlePiApprove(req: Request, res: Response) {
         });
       }
 
+      const piAmount = Number(piDetails.amount);
+      if (
+        expectedAmount !== undefined &&
+        Number.isFinite(expectedAmount) &&
+        Number.isFinite(piAmount) &&
+        Math.abs(piAmount - expectedAmount) > 0.0001
+      ) {
+        return res.status(400).json({
+          ok: false,
+          piStatus: approveRes.status,
+          error: `Amount mismatch: expected ${expectedAmount}, got ${piAmount}`,
+          details: piDetails,
+        });
+      }
+
+      if (
+        payerUid &&
+        payerUid !== 'pi-authenticated-user' &&
+        piDetails.user_uid &&
+        piDetails.user_uid !== payerUid
+      ) {
+        return res.status(400).json({
+          ok: false,
+          piStatus: approveRes.status,
+          error: 'Payment user_uid mismatch',
+          details: piDetails,
+        });
+      }
+
       const piMeta =
         piDetails.metadata && typeof piDetails.metadata === 'object'
           ? (piDetails.metadata as Record<string, unknown>)
@@ -144,7 +158,6 @@ export async function handlePiApprove(req: Request, res: Response) {
           : piMeta.baseAmount !== undefined
           ? Number(piMeta.baseAmount)
           : undefined;
-      const piAmount = Number(piDetails.amount);
 
       if (Number.isFinite(piAmount)) {
         const catalogCheck = validateCatalogAmount({
@@ -167,6 +180,7 @@ export async function handlePiApprove(req: Request, res: Response) {
     console.log('pi-approve done', paymentId, approveRes.status);
     return res.status(200).json({
       ok: true,
+      paymentId,
       piStatus: approveRes.status,
       error: null,
       details: piDetails,

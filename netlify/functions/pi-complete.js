@@ -1,7 +1,5 @@
-import { validateCatalogAmount } from './_catalog.js';
-
 const PI_API_BASE = 'https://api.minepi.com/v2/payments';
-const COMPLETE_TIMEOUT_MS = 7000;
+const TIMEOUT = 4000;
 
 function jsonResponse(statusCode, body) {
   return {
@@ -14,70 +12,41 @@ function jsonResponse(statusCode, body) {
 export const handler = async (event) => {
   try {
     if (event.httpMethod !== 'POST') {
-      return jsonResponse(405, {
-        ok: false,
-        piStatus: 405,
-        error: 'Method not allowed.',
-        details: null,
-      });
+      return jsonResponse(405, { ok: false, error: 'Method not allowed.' });
     }
 
     let body;
     try {
       body = JSON.parse(event.body || '{}');
-    } catch (e) {
-      return jsonResponse(400, {
-        ok: false,
-        piStatus: 400,
-        error: 'Invalid JSON request body',
-        details: e && e.message ? e.message : String(e),
-      });
+    } catch {
+      return jsonResponse(400, { ok: false, error: 'Invalid JSON request body' });
     }
 
     const paymentId = typeof body.paymentId === 'string' ? body.paymentId.trim() : '';
     const txid = typeof body.txid === 'string' ? body.txid.trim() : '';
-    const productId =
-      typeof (body.productId ?? body.taskId ?? body.itemId) === 'string'
-        ? String(body.productId ?? body.taskId ?? body.itemId).trim()
-        : '';
-    const itemType = typeof body.itemType === 'string' ? body.itemType.trim() : '';
-    const baseAmount =
-      body.baseAmount !== undefined && body.baseAmount !== null
-        ? Number(body.baseAmount)
-        : undefined;
+    const bodyAmount =
+      body.amount !== undefined && body.amount !== null ? Number(body.amount) : 0;
+
+    console.log('pi-complete start', paymentId);
 
     if (!paymentId) {
-      return jsonResponse(400, {
-        ok: false,
-        piStatus: 400,
-        error: 'Missing paymentId.',
-        details: null,
-      });
+      return jsonResponse(400, { ok: false, error: 'Missing paymentId.' });
     }
 
     if (!txid || txid.length < 6) {
-      return jsonResponse(400, {
-        ok: false,
-        piStatus: 400,
-        error: 'Missing blockchain txid.',
-        details: null,
-      });
+      return jsonResponse(400, { ok: false, error: 'Missing blockchain txid.' });
     }
 
     const apiKey = (process.env.PI_NETWORK_API_KEY || process.env.PI_API_KEY || '').trim();
     if (!apiKey) {
       return jsonResponse(500, {
         ok: false,
-        piStatus: 500,
-        error: 'Server PI_NETWORK_API_KEY / PI_API_KEY not configured.',
-        details: null,
+        error: 'Server PI_NETWORK_API_KEY not configured in Netlify',
       });
     }
 
-    console.log('pi-complete start', paymentId);
-
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), COMPLETE_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), TIMEOUT);
     let completeRes;
     try {
       completeRes = await fetch(`${PI_API_BASE}/${encodeURIComponent(paymentId)}/complete`, {
@@ -91,13 +60,8 @@ export const handler = async (event) => {
       });
     } catch (e) {
       if (e && e.name === 'AbortError') {
-        console.error('pi-complete timeout', paymentId);
-        return jsonResponse(504, {
-          ok: false,
-          piStatus: 504,
-          error: 'Pi API timeout, tap Pay again',
-          details: null,
-        });
+        console.error('pi-complete POST timeout', paymentId);
+        return jsonResponse(504, { ok: false, error: 'Pi API timeout, tap Pay again' });
       }
       throw e;
     } finally {
@@ -105,11 +69,11 @@ export const handler = async (event) => {
     }
 
     const rawText = await completeRes.text().catch(() => '');
-    let piDetails = null;
+    let payment = null;
     try {
-      piDetails = rawText ? JSON.parse(rawText) : null;
+      payment = rawText ? JSON.parse(rawText) : null;
     } catch {
-      piDetails = rawText || null;
+      payment = null;
     }
 
     if (!completeRes.ok) {
@@ -117,67 +81,25 @@ export const handler = async (event) => {
         completeRes.status === 404
           ? 'payment_not_found_stale'
           : `Pi Platform payment completion failed (${completeRes.status})`;
-      console.error('pi-complete failed', paymentId, completeRes.status);
+      console.error('pi-complete POST failed', paymentId, completeRes.status);
       return jsonResponse(completeRes.status === 404 ? 400 : completeRes.status, {
         ok: false,
         piStatus: completeRes.status,
         error: errorMsg,
-        details: piDetails,
+        details: payment || rawText || null,
       });
     }
 
-    let piAmount = 0;
-    if (piDetails && typeof piDetails === 'object') {
-      if (piDetails.network === 'Pi Network') {
-        return jsonResponse(403, {
-          ok: false,
-          piStatus: 403,
-          error: 'Mainnet payments are blocked. Pi Testnet only.',
-          details: null,
-        });
-      }
+    const amount = Number(
+      payment && typeof payment.amount === 'number' ? payment.amount : bodyAmount
+    );
+    const workerShare = Number((amount * 0.92).toFixed(6));
+    const commission = Number((amount * 0.08).toFixed(6));
 
-      const piMeta =
-        piDetails.metadata && typeof piDetails.metadata === 'object' ? piDetails.metadata : {};
-      const effectiveProductId = String(
-        productId || piMeta.productId || piMeta.taskId || piMeta.itemId || ''
-      ).trim();
-      const effectiveItemType = String(itemType || piMeta.type || '').trim();
-      const effectiveBaseAmount =
-        baseAmount !== undefined
-          ? baseAmount
-          : piMeta.baseAmount !== undefined
-          ? Number(piMeta.baseAmount)
-          : undefined;
-      piAmount = Number(piDetails.amount || 0);
-
-      if (Number.isFinite(piAmount) && piAmount > 0) {
-        const catalogCheck = validateCatalogAmount({
-          productId: effectiveProductId,
-          itemType: effectiveItemType,
-          baseAmount: effectiveBaseAmount,
-          amount: piAmount,
-        });
-        if (!catalogCheck.ok) {
-          return jsonResponse(400, {
-            ok: false,
-            piStatus: completeRes.status,
-            error: catalogCheck.error || 'Server catalog amount mismatch.',
-            details: piDetails,
-          });
-        }
-      }
-    }
-
-    const workerShare = Number((piAmount * 0.92).toFixed(6));
-    const commission = Number((piAmount * 0.08).toFixed(6));
-
-    console.log('pi-complete done', paymentId, completeRes.status);
+    console.log('pi-complete done', paymentId);
     return jsonResponse(200, {
       ok: true,
-      piStatus: completeRes.status,
-      error: null,
-      details: piDetails,
+      paymentId,
       escrow: 'held',
       workerShare,
       commission,
@@ -186,9 +108,7 @@ export const handler = async (event) => {
     console.error('pi-complete error:', e && e.message ? e.message : e);
     return jsonResponse(500, {
       ok: false,
-      piStatus: 500,
       error: (e && e.message) || 'complete failed',
-      details: null,
     });
   }
 };

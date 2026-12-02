@@ -101,6 +101,38 @@ async function authenticateWithTimeout(
   }
 }
 
+function fireAndForgetAppStudioVerify(accessToken: string, session: PiSession) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    void fetch(APP_STUDIO_LOGIN, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({ accessToken }),
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          console.log('AppStudio auth failed', res.status);
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (data?.sessionToken) session.sessionToken = String(data.sessionToken);
+        if (data?.user?.uid) session.uid = String(data.user.uid);
+        if (data?.user?.username) session.username = String(data.user.username);
+        session.appStudioVerified = Boolean(
+          data?.user?.uid || data?.user?.username || data?.sessionToken
+        );
+      })
+      .catch((err) => {
+        console.log('AppStudio auth failed', err);
+      })
+      .finally(() => clearTimeout(timer));
+  } catch (err) {
+    console.log('AppStudio auth failed', err);
+  }
+}
+
 let piLoginInFlight: Promise<PiSession> | null = null;
 
 export async function afomiPiLogin(): Promise<PiSession> {
@@ -116,47 +148,18 @@ export async function afomiPiLogin(): Promise<PiSession> {
     const sdkUsername = auth?.user?.username ? String(auth.user.username) : '';
     if (!accessToken) throw new Error('No accessToken returned by Pi authentication');
 
-    // App Studio verification is badge-only: failures log to console only and NEVER block payment
-    let sessionToken = `pi_sdk_${Date.now()}`;
-    let appStudioUid = '';
-    let appStudioUsername = '';
-    let appStudioVerified = false;
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const res = await fetch(APP_STUDIO_LOGIN, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({ accessToken }),
-      });
-      if (res.ok) {
-        const data = await res.json().catch(() => ({}));
-        if (data?.sessionToken) sessionToken = String(data.sessionToken);
-        if (data?.user?.uid) appStudioUid = String(data.user.uid);
-        if (data?.user?.username) appStudioUsername = String(data.user.username);
-        appStudioVerified = Boolean(appStudioUid || appStudioUsername || data?.sessionToken);
-      } else {
-        console.log('AppStudio auth failed', res.status);
-      }
-    } catch (err) {
-      console.log('AppStudio auth failed', err);
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const uid = sdkUid || appStudioUid || 'pi-authenticated-user';
-    const username = sdkUsername || appStudioUsername || 'Pioneer';
-
     const session: PiSession = {
-      sessionToken,
-      uid,
-      username,
+      sessionToken: `pi_sdk_${Date.now()}`,
+      uid: sdkUid || 'pi-authenticated-user',
+      username: sdkUsername || 'Pioneer',
       accessToken,
-      appStudioVerified,
+      appStudioVerified: false,
     };
     window.__AFOMI_PI_SESSION__ = session;
+
+    // App Studio POST is non-blocking, fire-and-forget only — NEVER awaited before Pay/approve
+    fireAndForgetAppStudioVerify(accessToken, session);
+
     return session;
   })();
 

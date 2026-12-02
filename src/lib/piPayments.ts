@@ -37,8 +37,8 @@ export interface PiPaymentOutcome {
 const APPROVAL_TIMEOUT_MSG = 'Server approval timed out';
 const COMPLETION_TIMEOUT_MSG = 'Server completion timed out';
 const STALE_PAYMENT_MSG = 'Tap Pay again for fresh payment';
-const APPROVE_FIRST_AWAIT_MS = 4150;
-const COMPLETE_TIMEOUT_MS = 8500;
+const APPROVE_TIMEOUT_MS = 8000;
+const COMPLETE_TIMEOUT_MS = 8000;
 
 const approvedPaymentIds = new Set<string>();
 const inFlightApprovals = new Map<string, Promise<void>>();
@@ -99,10 +99,11 @@ function formatBackendError(
 
 async function approvePaymentOnce(payload: {
   paymentId: string;
+  amount: number;
+  payerUid: string;
   productId?: string;
   itemType?: string;
   baseAmount?: number;
-  amount: number;
 }): Promise<void> {
   const { paymentId } = payload;
   if (approvedPaymentIds.has(paymentId)) {
@@ -115,13 +116,13 @@ async function approvePaymentOnce(payload: {
 
   const approvalPromise = (async () => {
     const { ok, status, data } = await fetchJsonWithTimeout(
-      '/api/pi/approve',
+      '/.netlify/functions/pi-approve',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       },
-      APPROVE_FIRST_AWAIT_MS,
+      APPROVE_TIMEOUT_MS,
       APPROVAL_TIMEOUT_MSG
     );
     if (!ok || data.ok === false) {
@@ -141,10 +142,11 @@ async function approvePaymentOnce(payload: {
 async function completePaymentOnce(payload: {
   paymentId: string;
   txid: string;
+  amount: number;
+  payerUid: string;
   productId?: string;
   itemType?: string;
   baseAmount?: number;
-  amount: number;
 }): Promise<void> {
   const { paymentId, txid } = payload;
   if (!txid) {
@@ -160,7 +162,7 @@ async function completePaymentOnce(payload: {
 
   const completionPromise = (async () => {
     const { ok, status, data } = await fetchJsonWithTimeout(
-      '/api/pi/complete',
+      '/.netlify/functions/pi-complete',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -304,10 +306,11 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
               onPhase?.('approving');
               await approvePaymentOnce({
                 paymentId,
+                amount: cleanAmount,
+                payerUid: session.uid,
                 productId,
                 itemType,
                 baseAmount,
-                amount: cleanAmount,
               });
             } catch (err) {
               const errMsg =
@@ -322,10 +325,11 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
               await completePaymentOnce({
                 paymentId,
                 txid,
+                amount: cleanAmount,
+                payerUid: session.uid,
                 productId,
                 itemType,
                 baseAmount,
-                amount: cleanAmount,
               });
               onPhase?.('verified');
               resolveOnce({ ok: true, paymentId, txid });
