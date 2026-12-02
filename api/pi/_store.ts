@@ -41,7 +41,7 @@ const DATA_DIR = process.env.VERCEL
 const DB_FILE = path.resolve(DATA_DIR, 'afomi_server_db.json');
 
 export function getServerPiApiKey(): string {
-  const raw = (process.env.PI_API_KEY || '').trim();
+  const raw = (process.env.PI_NETWORK_API_KEY || process.env.PI_API_KEY || '').trim();
   if (!raw || raw.toLowerCase() === 'demo') {
     return '';
   }

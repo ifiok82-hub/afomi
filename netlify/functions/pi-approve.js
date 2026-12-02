@@ -1,5 +1,7 @@
+import { validateCatalogAmount } from './_catalog.js';
+
 const PI_API_BASE = 'https://api.minepi.com/v2/payments';
-const TIMEOUT = 4200;
+const APPROVE_TIMEOUT_MS = 3900;
 
 function jsonResponse(statusCode, body) {
   return {
@@ -9,20 +11,15 @@ function jsonResponse(statusCode, body) {
   };
 }
 
-async function fetchWithTimeout(url, options) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export const handler = async (event) => {
   try {
     if (event.httpMethod !== 'POST') {
-      return jsonResponse(405, { ok: false, error: 'Method not allowed' });
+      return jsonResponse(405, {
+        ok: false,
+        piStatus: 405,
+        error: 'Method not allowed.',
+        details: null,
+      });
     }
 
     let body;
@@ -31,139 +28,168 @@ export const handler = async (event) => {
     } catch (e) {
       return jsonResponse(400, {
         ok: false,
+        piStatus: 400,
         error: 'Invalid JSON request body',
-        detail: e && e.message ? e.message : String(e),
+        details: e && e.message ? e.message : String(e),
       });
     }
 
     const paymentId = typeof body.paymentId === 'string' ? body.paymentId.trim() : '';
-    const payerUid = typeof body.payerUid === 'string' ? body.payerUid.trim() : '';
-    const amount = body.amount !== undefined && body.amount !== null ? Number(body.amount) : NaN;
-    const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
-    const productId = typeof body.productId === 'string' ? body.productId.trim() : '';
-    const bodyItemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
-
-    console.log('pi-approve start', paymentId, amount);
+    const productId =
+      typeof (body.productId ?? body.taskId ?? body.itemId) === 'string'
+        ? String(body.productId ?? body.taskId ?? body.itemId).trim()
+        : '';
+    const itemType = typeof body.itemType === 'string' ? body.itemType.trim() : '';
+    const bodyAmount =
+      body.amount !== undefined && body.amount !== null ? Number(body.amount) : undefined;
+    const baseAmount =
+      body.baseAmount !== undefined && body.baseAmount !== null
+        ? Number(body.baseAmount)
+        : undefined;
 
     if (!paymentId) {
       return jsonResponse(400, {
         ok: false,
+        piStatus: 400,
         error: 'Missing paymentId.',
+        details: null,
       });
     }
 
-    const apiKey = (process.env.PI_NETWORK_API_KEY || '').trim();
-    if (!apiKey) {
-      return jsonResponse(500, {
-        ok: false,
-        error: 'Server PI_NETWORK_API_KEY not configured in Netlify',
+    if (bodyAmount !== undefined) {
+      const preCheck = validateCatalogAmount({
+        productId,
+        itemType,
+        baseAmount,
+        amount: bodyAmount,
       });
-    }
-
-    let verifyRes;
-    try {
-      verifyRes = await fetchWithTimeout(`${PI_API_BASE}/${encodeURIComponent(paymentId)}`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Key ${apiKey}`,
-        },
-      });
-    } catch (e) {
-      if (e && e.name === 'AbortError') {
-        console.error('pi-approve GET timeout', paymentId);
-        return jsonResponse(504, { error: 'Pi API timeout, tap Pay again' });
-      }
-      throw e;
-    }
-
-    if (verifyRes.status === 404) {
-      console.error('pi-approve GET 404 payment_not_found_stale', paymentId);
-      return jsonResponse(400, {
-        error: 'payment_not_found_stale',
-      });
-    }
-
-    if (!verifyRes.ok) {
-      const detail = await verifyRes.text().catch(() => verifyRes.statusText);
-      console.error('pi-approve GET failed', verifyRes.status, detail);
-      return jsonResponse(400, {
-        error: `Pi Platform payment lookup failed (${verifyRes.status})`,
-        detail,
-      });
-    }
-
-    const payment = await verifyRes.json();
-    const meta = payment.metadata && typeof payment.metadata === 'object' ? payment.metadata : {};
-    const itemId =
-      taskId || productId || bodyItemId || meta.taskId || meta.productId || meta.itemId || null;
-
-    if (Number.isFinite(amount) && amount > 0) {
-      if (Math.abs(Number(payment.amount) - amount) > 0.0001) {
+      if (!preCheck.ok) {
         return jsonResponse(400, {
-          error: `Payment amount mismatch: expected ${amount}, got ${payment.amount}`,
+          ok: false,
+          piStatus: 400,
+          error: preCheck.error || 'Invalid payment amount.',
+          details: null,
         });
       }
     }
 
-    if (payerUid && payment.user_uid && payment.user_uid !== payerUid) {
-      return jsonResponse(400, {
-        error: 'Payment user_uid mismatch against payerUid',
+    const apiKey = (process.env.PI_NETWORK_API_KEY || process.env.PI_API_KEY || '').trim();
+    if (!apiKey) {
+      return jsonResponse(500, {
+        ok: false,
+        piStatus: 500,
+        error: 'Server PI_NETWORK_API_KEY / PI_API_KEY not configured.',
+        details: null,
       });
     }
 
-    if (payment.direction && payment.direction !== 'user_to_app') {
-      return jsonResponse(400, {
-        error: `Invalid payment direction: ${payment.direction}`,
-      });
-    }
+    console.log('pi-approve start', paymentId);
 
-    if (payment.status && payment.status.developer_approved) {
-      console.log('pi-approve done', paymentId, '(alreadyApproved)');
-      return jsonResponse(200, { ok: true, alreadyApproved: true, paymentId });
-    }
-
-    console.log('pi-approve pre-approve', {
-      paymentId,
-      itemId,
-      status: payment.status,
-      metadata: meta,
-    });
-
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), APPROVE_TIMEOUT_MS);
     let approveRes;
     try {
-      approveRes = await fetchWithTimeout(
-        `${PI_API_BASE}/${encodeURIComponent(paymentId)}/approve`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Key ${apiKey}`,
-            'Content-Type': 'application/json',
-          },
-        }
-      );
+      approveRes = await fetch(`${PI_API_BASE}/${encodeURIComponent(paymentId)}/approve`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Key ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        signal: controller.signal,
+      });
     } catch (e) {
       if (e && e.name === 'AbortError') {
-        console.error('pi-approve POST timeout', paymentId);
-        return jsonResponse(504, { error: 'Pi API timeout, tap Pay again' });
+        console.error('pi-approve timeout', paymentId);
+        return jsonResponse(504, {
+          ok: false,
+          piStatus: 504,
+          error: 'Pi API timeout, tap Pay again',
+          details: null,
+        });
       }
       throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const rawText = await approveRes.text().catch(() => '');
+    let piDetails = null;
+    try {
+      piDetails = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      piDetails = rawText || null;
     }
 
     if (!approveRes.ok) {
-      const detail = await approveRes.text().catch(() => approveRes.statusText);
-      console.error('pi-approve POST failed', approveRes.status, detail);
-      return jsonResponse(400, {
-        error: `Pi Platform payment approval failed (${approveRes.status})`,
-        detail,
+      const errorMsg =
+        approveRes.status === 404
+          ? 'payment_not_found_stale'
+          : `Pi Platform payment approval failed (${approveRes.status})`;
+      console.error('pi-approve failed', paymentId, approveRes.status);
+      return jsonResponse(approveRes.status === 404 ? 400 : approveRes.status, {
+        ok: false,
+        piStatus: approveRes.status,
+        error: errorMsg,
+        details: piDetails,
       });
     }
 
-    console.log('pi-approve done', paymentId);
-    return jsonResponse(200, { ok: true, paymentId });
+    if (piDetails && typeof piDetails === 'object') {
+      if (piDetails.network === 'Pi Network') {
+        return jsonResponse(403, {
+          ok: false,
+          piStatus: 403,
+          error: 'Mainnet payments are blocked. Pi Testnet only.',
+          details: null,
+        });
+      }
+
+      const piMeta =
+        piDetails.metadata && typeof piDetails.metadata === 'object' ? piDetails.metadata : {};
+      const effectiveProductId = String(
+        productId || piMeta.productId || piMeta.taskId || piMeta.itemId || ''
+      ).trim();
+      const effectiveItemType = String(itemType || piMeta.type || '').trim();
+      const effectiveBaseAmount =
+        baseAmount !== undefined
+          ? baseAmount
+          : piMeta.baseAmount !== undefined
+          ? Number(piMeta.baseAmount)
+          : undefined;
+      const piAmount = Number(piDetails.amount);
+
+      if (Number.isFinite(piAmount)) {
+        const catalogCheck = validateCatalogAmount({
+          productId: effectiveProductId,
+          itemType: effectiveItemType,
+          baseAmount: effectiveBaseAmount,
+          amount: piAmount,
+        });
+        if (!catalogCheck.ok) {
+          return jsonResponse(400, {
+            ok: false,
+            piStatus: approveRes.status,
+            error: catalogCheck.error || 'Server catalog amount mismatch.',
+            details: piDetails,
+          });
+        }
+      }
+    }
+
+    console.log('pi-approve done', paymentId, approveRes.status);
+    return jsonResponse(200, {
+      ok: true,
+      piStatus: approveRes.status,
+      error: null,
+      details: piDetails,
+    });
   } catch (e) {
-    console.error('pi-approve error:', e);
+    console.error('pi-approve error:', e && e.message ? e.message : e);
     return jsonResponse(500, {
+      ok: false,
+      piStatus: 500,
       error: (e && e.message) || 'approve failed',
+      details: null,
     });
   }
 };

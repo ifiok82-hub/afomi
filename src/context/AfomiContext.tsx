@@ -204,7 +204,6 @@ interface PostTaskPayload {
   deadline: string;
   difficulty: Task['difficulty'];
   estimatedTime: string;
-  simulateFailure?: boolean;
 }
 
 interface NewProductPayload {
@@ -251,8 +250,8 @@ interface AfomiContextValue extends AfomiState {
   addToCart: (product: Product, qty?: number) => void;
   updateCartQty: (productId: string, qty: number) => void;
   removeFromCart: (productId: string) => void;
-  checkoutCartWithEscrow: (simulateFailure?: boolean) => Promise<{ ok: boolean; message: string }>;
-  buyNowWithEscrow: (product: Product, simulateFailure?: boolean) => Promise<{ ok: boolean; message: string }>;
+  checkoutCartWithEscrow: () => Promise<{ ok: boolean; message: string }>;
+  buyNowWithEscrow: (product: Product) => Promise<{ ok: boolean; message: string }>;
   markOrderShipped: (orderId: string) => void;
   confirmOrderDelivery: (orderId: string) => void;
   autoReleaseOrder3Days: (orderId: string) => void;
@@ -548,8 +547,13 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const paymentOutcome = await executePiPayment({
       amount: totalToLock,
       memo: `AFOMI Task Escrow: ${cleanTitle}`,
-      metadata: { type: 'task', id: newTaskId, workers: payload.totalWorkers },
-      simulateFailure: payload.simulateFailure,
+      metadata: {
+        type: 'gig',
+        productId: 'gig',
+        id: newTaskId,
+        baseAmount: workersBudget,
+        workers: payload.totalWorkers,
+      },
       onPhase: (phase) => setState((prev) => ({ ...prev, paymentPhase: phase })),
     });
     setState((prev) => ({ ...prev, paymentPhase: null }));
@@ -901,8 +905,7 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const placeOrdersIntoEscrow = async (
     items: CartItem[],
-    clearCartAfter: boolean,
-    simulateFailure = false
+    clearCartAfter: boolean
   ) => {
     const total = Number(
       items.reduce((sum, item) => sum + item.product.pricePi * item.quantity, 0).toFixed(2)
@@ -914,11 +917,16 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const orderBatchId = `ord-${Date.now()}`;
+    const firstProductId = items.length === 1 ? items[0].product.id : undefined;
     const paymentOutcome = await executePiPayment({
       amount: total,
       memo: `AFOMI Marketplace Escrow (${items.length} item${items.length > 1 ? 's' : ''})`,
-      metadata: { type: 'market', id: orderBatchId, itemCount: items.length },
-      simulateFailure,
+      metadata: {
+        type: 'market',
+        id: orderBatchId,
+        productId: firstProductId,
+        itemCount: items.length,
+      },
       onPhase: (phase) => setState((prev) => ({ ...prev, paymentPhase: phase })),
     });
     setState((prev) => ({ ...prev, paymentPhase: null }));
@@ -1002,11 +1010,11 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true, message: 'Payment Locked in Escrow.' };
   };
 
-  const checkoutCartWithEscrow = (simulateFailure = false) =>
-    placeOrdersIntoEscrow(state.cart, true, simulateFailure);
+  const checkoutCartWithEscrow = () =>
+    placeOrdersIntoEscrow(state.cart, true);
 
-  const buyNowWithEscrow = (product: Product, simulateFailure = false) =>
-    placeOrdersIntoEscrow([{ product, quantity: 1 }], false, simulateFailure);
+  const buyNowWithEscrow = (product: Product) =>
+    placeOrdersIntoEscrow([{ product, quantity: 1 }], false);
 
   const markOrderShipped = (orderId: string) => {
     setState((prev) => ({

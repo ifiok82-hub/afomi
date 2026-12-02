@@ -1,135 +1,184 @@
 import type { Request, Response } from 'express';
-import { getVerifiedSessionFromRequest } from './_session.ts';
-import {
-  getServerPiApiKey,
-  readServerDb,
-  sanitizeString,
-  writeServerDb,
-  type ServerPaymentRecord,
-} from './_store.ts';
+import { validateCatalogAmount } from './_catalog.ts';
+import { getServerPiApiKey, sanitizeString } from './_store.ts';
+
+const PI_API_BASE = 'https://api.minepi.com/v2/payments';
+const APPROVE_TIMEOUT_MS = 3900;
 
 export async function handlePiApprove(req: Request, res: Response) {
-  try {
-    const paymentId = sanitizeString(req.body?.paymentId, 128);
-    const amountRaw = Number(req.body?.amount);
-    const memo = sanitizeString(req.body?.memo, 240) || 'AFOMI Escrow Testnet Payment';
-    const verifiedSession = getVerifiedSessionFromRequest(req);
-    const piUsername = verifiedSession?.username;
-    const userUid = verifiedSession?.uid;
-    const metadata =
-      req.body?.metadata && typeof req.body.metadata === 'object' ? req.body.metadata : {};
+  if (req.method && req.method !== 'POST') {
+    return res.status(405).json({
+      ok: false,
+      piStatus: 405,
+      error: 'Method not allowed.',
+      details: null,
+    });
+  }
 
-    if (!paymentId || !/^[a-zA-Z0-9_-]{4,128}$/.test(paymentId)) {
-      return res.status(400).json({ ok: false, error: 'Invalid or missing paymentId.' });
-    }
-    if (!Number.isFinite(amountRaw) || amountRaw < 0.1 || amountRaw > 1000) {
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const paymentId = sanitizeString(body.paymentId, 128);
+    const productId = sanitizeString(body.productId ?? body.taskId ?? body.itemId, 128);
+    const itemType = sanitizeString(body.itemType, 64);
+    const bodyAmount =
+      body.amount !== undefined && body.amount !== null ? Number(body.amount) : undefined;
+    const baseAmount =
+      body.baseAmount !== undefined && body.baseAmount !== null
+        ? Number(body.baseAmount)
+        : undefined;
+
+    if (!paymentId || !/^[a-zA-Z0-9_-]{2,128}$/.test(paymentId)) {
       return res.status(400).json({
         ok: false,
-        error: 'Invalid Pi amount. Must be between 0.1 Pi and 1000 Pi.',
+        piStatus: 400,
+        error: 'Invalid or missing paymentId.',
+        details: null,
       });
     }
 
-    const amount = Number(amountRaw.toFixed(4));
-    const db = readServerDb();
-    const existing = db.payments.find((p) => p.paymentId === paymentId);
-
-    if (existing && existing.status === 'COMPLETED') {
-      return res.status(409).json({
-        ok: false,
-        error: 'Duplicate paymentId: this payment has already been completed.',
+    if (bodyAmount !== undefined) {
+      const preCheck = validateCatalogAmount({
+        productId,
+        itemType,
+        baseAmount,
+        amount: bodyAmount,
       });
-    }
-
-    const piApiKey = getServerPiApiKey();
-    let mode: ServerPaymentRecord['mode'] = 'testnet-sandbox';
-
-    if (piApiKey) {
-      const piRes = await fetch(
-        `https://api.minepi.com/v2/payments/${encodeURIComponent(paymentId)}`,
-        {
-          headers: { Authorization: `Key ${piApiKey}` },
-        }
-      );
-
-      if (!piRes.ok) {
-        return res.status(502).json({
-          ok: false,
-          error: 'Unable to verify payment with Pi Platform API.',
-        });
-      }
-
-      const piPayment = (await piRes.json()) as {
-        amount?: number;
-        network?: string;
-        status?: { cancelled?: boolean };
-      };
-
-      if (piPayment.network && piPayment.network !== 'Pi Testnet') {
-        return res.status(403).json({
-          ok: false,
-          error: 'Mainnet payments are blocked. AFOMI is configured for Pi Testnet only.',
-        });
-      }
-
-      if (typeof piPayment.amount === 'number' && Math.abs(piPayment.amount - amount) > 0.0001) {
+      if (!preCheck.ok) {
         return res.status(400).json({
           ok: false,
-          error: 'Payment amount mismatch detected by server verification.',
+          piStatus: 400,
+          error: preCheck.error || 'Invalid payment amount.',
+          details: null,
         });
       }
+    }
 
-      const approveRes = await fetch(
-        `https://api.minepi.com/v2/payments/${encodeURIComponent(paymentId)}/approve`,
+    const apiKey = getServerPiApiKey();
+    if (!apiKey) {
+      return res.status(500).json({
+        ok: false,
+        piStatus: 500,
+        error: 'Server PI_NETWORK_API_KEY / PI_API_KEY not configured.',
+        details: null,
+      });
+    }
+
+    console.log('pi-approve start', paymentId);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), APPROVE_TIMEOUT_MS);
+    let approveRes: globalThis.Response;
+    try {
+      approveRes = await fetch(
+        `${PI_API_BASE}/${encodeURIComponent(paymentId)}/approve`,
         {
           method: 'POST',
           headers: {
-            Authorization: `Key ${piApiKey}`,
+            Authorization: `Key ${apiKey}`,
             'Content-Type': 'application/json',
           },
+          signal: controller.signal,
         }
       );
-
-      if (!approveRes.ok) {
-        return res.status(502).json({
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        console.error('pi-approve timeout', paymentId);
+        return res.status(504).json({
           ok: false,
-          error: 'Pi Platform API rejected payment approval.',
+          piStatus: 504,
+          error: 'Pi API timeout, tap Pay again',
+          details: null,
+        });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const rawText = await approveRes.text().catch(() => '');
+    let piDetails: Record<string, unknown> | string | null = null;
+    try {
+      piDetails = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+    } catch {
+      piDetails = rawText || null;
+    }
+
+    if (!approveRes.ok) {
+      const errorMsg =
+        approveRes.status === 404
+          ? 'payment_not_found_stale'
+          : `Pi Platform payment approval failed (${approveRes.status})`;
+      console.error('pi-approve failed', paymentId, approveRes.status);
+      return res.status(approveRes.status === 404 ? 400 : approveRes.status).json({
+        ok: false,
+        piStatus: approveRes.status,
+        error: errorMsg,
+        details: piDetails,
+      });
+    }
+
+    if (piDetails && typeof piDetails === 'object') {
+      if (piDetails.network === 'Pi Network') {
+        return res.status(403).json({
+          ok: false,
+          piStatus: 403,
+          error: 'Mainnet payments are blocked. Pi Testnet only.',
+          details: null,
         });
       }
 
-      mode = 'pi-platform-api';
+      const piMeta =
+        piDetails.metadata && typeof piDetails.metadata === 'object'
+          ? (piDetails.metadata as Record<string, unknown>)
+          : {};
+      const effectiveProductId =
+        productId ||
+        sanitizeString(piMeta.productId ?? piMeta.taskId ?? piMeta.itemId, 128);
+      const effectiveItemType = itemType || sanitizeString(piMeta.type, 64);
+      const effectiveBaseAmount =
+        baseAmount !== undefined
+          ? baseAmount
+          : piMeta.baseAmount !== undefined
+          ? Number(piMeta.baseAmount)
+          : undefined;
+      const piAmount = Number(piDetails.amount);
+
+      if (Number.isFinite(piAmount)) {
+        const catalogCheck = validateCatalogAmount({
+          productId: effectiveProductId,
+          itemType: effectiveItemType,
+          baseAmount: effectiveBaseAmount,
+          amount: piAmount,
+        });
+        if (!catalogCheck.ok) {
+          return res.status(400).json({
+            ok: false,
+            piStatus: approveRes.status,
+            error: catalogCheck.error || 'Server catalog amount mismatch.',
+            details: piDetails,
+          });
+        }
+      }
     }
 
-    const nowIso = new Date().toISOString();
-    const record: ServerPaymentRecord = {
-      paymentId,
-      amount,
-      memo,
-      metadata,
-      status: 'APPROVED',
-      network: 'testnet',
-      mode,
-      piUsername: piUsername || undefined,
-      userUid: userUid || undefined,
-      createdAt: existing?.createdAt || nowIso,
-      updatedAt: nowIso,
-    };
-
-    if (existing) {
-      db.payments = db.payments.map((p) => (p.paymentId === paymentId ? record : p));
-    } else {
-      db.payments.unshift(record);
-    }
-    writeServerDb(db);
-
-    return res.json({
+    console.log('pi-approve done', paymentId, approveRes.status);
+    return res.status(200).json({
       ok: true,
-      status: 'APPROVED',
-      network: 'testnet',
-      mode,
-      payment: record,
+      piStatus: approveRes.status,
+      error: null,
+      details: piDetails,
     });
-  } catch {
-    return res.status(500).json({ ok: false, error: 'Server error approving Pi payment.' });
+  } catch (err) {
+    console.error('pi-approve error:', err instanceof Error ? err.message : err);
+    return res.status(500).json({
+      ok: false,
+      piStatus: 500,
+      error: err instanceof Error ? err.message : 'approve failed',
+      details: null,
+    });
   }
 }
 

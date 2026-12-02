@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag, PiValue } from '../components/AfomiUI';
-import { payForProduct } from '../lib/piPayments';
+import { executePiPayment } from '../lib/piPayments';
 import { Product, ProductCategory } from '../types/afomi';
 
 const MARKET_CATEGORIES: ProductCategory[] = [
@@ -143,12 +143,26 @@ export const MarketplaceScreen: React.FC<{
     if (paying) return;
     setPaying(true);
     try {
-      await payForProduct({
-        productId: product.id,
-        productTitle: product.title || product.name,
+      const outcome = await executePiPayment({
         amount: Number(product.pricePi),
-        sellerUid: product.sellerUid || '',
+        memo: `AFOMI Product - ${product.title || product.name}`,
+        metadata: {
+          type: 'product_escrow',
+          productId: product.id,
+          itemId: product.id,
+          sellerUid: product.sellerUid || '',
+          app: 'AFOMI',
+        },
       });
+      if (!outcome.ok) {
+        console.log('Product payment error:', outcome.error);
+        window.alert(
+          outcome.error === 'Server approval timed out'
+            ? 'Server approval timed out'
+            : outcome.error || 'Tap Pay again for fresh payment'
+        );
+        return;
+      }
       const successMsg = 'Payment held in escrow!';
       showToast(successMsg, 'success');
       window.alert(successMsg);

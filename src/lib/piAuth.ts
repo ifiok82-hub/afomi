@@ -25,12 +25,14 @@ declare global {
 
 const APP_STUDIO_LOGIN =
   'https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login';
+const PI_AUTH_TIMEOUT_MS = 60000;
 
 export type PiSession = {
   sessionToken: string;
   uid: string;
   username: string;
   accessToken?: string;
+  appStudioVerified?: boolean;
 };
 
 let piInitPromise: Promise<void> | null = null;
@@ -79,6 +81,26 @@ export function onIncompletePaymentFound(payment: {
   return;
 }
 
+async function authenticateWithTimeout(
+  Pi: NonNullable<Window['Pi']>,
+  timeoutMs = PI_AUTH_TIMEOUT_MS
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Pi.authenticate(['username', 'payments'], onIncompletePaymentFound),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Pi authentication timed out (60s). Please tap again.')),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 let piLoginInFlight: Promise<PiSession> | null = null;
 
 export async function afomiPiLogin(): Promise<PiSession> {
@@ -88,16 +110,17 @@ export async function afomiPiLogin(): Promise<PiSession> {
     const Pi = window.Pi;
     if (!Pi) throw new Error('Pi SDK unavailable');
 
-    const auth = await Pi.authenticate(['username', 'payments'], onIncompletePaymentFound);
+    const auth = await authenticateWithTimeout(Pi, PI_AUTH_TIMEOUT_MS);
     const accessToken = auth?.accessToken;
     const sdkUid = auth?.user?.uid ? String(auth.user.uid) : '';
     const sdkUsername = auth?.user?.username ? String(auth.user.username) : '';
     if (!accessToken) throw new Error('No accessToken returned by Pi authentication');
 
-    // App Studio verification is non-blocking: failures only log to console and never block Pay
+    // App Studio verification is badge-only: failures log to console only and NEVER block payment
     let sessionToken = `pi_sdk_${Date.now()}`;
     let appStudioUid = '';
     let appStudioUsername = '';
+    let appStudioVerified = false;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -113,6 +136,7 @@ export async function afomiPiLogin(): Promise<PiSession> {
         if (data?.sessionToken) sessionToken = String(data.sessionToken);
         if (data?.user?.uid) appStudioUid = String(data.user.uid);
         if (data?.user?.username) appStudioUsername = String(data.user.username);
+        appStudioVerified = Boolean(appStudioUid || appStudioUsername || data?.sessionToken);
       } else {
         console.log('AppStudio auth failed', res.status);
       }
@@ -122,13 +146,16 @@ export async function afomiPiLogin(): Promise<PiSession> {
       clearTimeout(timer);
     }
 
-    const uid = sdkUid || appStudioUid;
-    const username = sdkUsername || appStudioUsername;
-    if (!uid || !username) {
-      throw new Error('Pi authentication did not return uid/username');
-    }
+    const uid = sdkUid || appStudioUid || 'pi-authenticated-user';
+    const username = sdkUsername || appStudioUsername || 'Pioneer';
 
-    const session: PiSession = { sessionToken, uid, username, accessToken };
+    const session: PiSession = {
+      sessionToken,
+      uid,
+      username,
+      accessToken,
+      appStudioVerified,
+    };
     window.__AFOMI_PI_SESSION__ = session;
     return session;
   })();

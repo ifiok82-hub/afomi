@@ -6,6 +6,7 @@ import {
   CreditCard,
   Download,
   Home,
+  Loader2,
   Lock,
   ShieldAlert,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAfomi } from '../context/AfomiContext';
 import { AFOMI_LOGO_URL } from '../data/seedData';
+import { executePiPayment } from '../lib/piPayments';
 import { AppRoute, EscrowStatus } from '../types/afomi';
 import { AdminPinModal } from './AdminPinModal';
 
@@ -253,6 +255,41 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
 
   const unreadCount = notifications.filter((n) => !n.read).length;
   const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
+  const [testingPi, setTestingPi] = useState(false);
+
+  const handleFooterTestPayment = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (testingPi) return;
+    setTestingPi(true);
+    try {
+      const outcome = await executePiPayment({
+        amount: 1.0,
+        memo: 'AFOMI Test Payment (1.0 Pi)',
+        metadata: {
+          type: 'test',
+          productId: 'test',
+          itemId: 'test',
+          app: 'AFOMI',
+        },
+      });
+      if (outcome.ok) {
+        window.alert('Payment held in escrow!');
+      } else {
+        console.log('Footer test payment error:', outcome.error);
+        window.alert(
+          outcome.error === 'Server approval timed out'
+            ? 'Server approval timed out'
+            : outcome.error || 'Tap Pay again for fresh payment'
+        );
+      }
+    } catch (err) {
+      console.log('Footer test payment exception:', err);
+      window.alert('Tap Pay again for fresh payment');
+    } finally {
+      setTestingPi(false);
+    }
+  };
 
   const navItems: { id: AppRoute; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'home', label: 'Home', icon: Home },
@@ -478,6 +515,15 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
             className="hover:text-[#6A1B9A] font-medium cursor-pointer"
           >
             Terms of Service
+          </button>
+          <button
+            type="button"
+            disabled={testingPi}
+            onClick={(e) => void handleFooterTestPayment(e)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] font-bold cursor-pointer"
+          >
+            {testingPi && <Loader2 className="w-3 h-3 animate-spin" />}
+            <span>{testingPi ? 'Testing Pi...' : 'Test 1.0 Pi Payment'}</span>
           </button>
           {isInstallable && !isInstalled && (
             <button

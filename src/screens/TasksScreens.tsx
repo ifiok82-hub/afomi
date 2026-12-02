@@ -16,7 +16,7 @@ import {
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag } from '../components/AfomiUI';
 import { GENERATED_IMAGES } from '../data/seedData';
-import { payForTask } from '../lib/piPayments';
+import { executePiPayment } from '../lib/piPayments';
 import { validatePiAmount, validateRequired, validateWorkersCount } from '../lib/validation';
 import { Task, TaskCategory } from '../types/afomi';
 
@@ -68,12 +68,26 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
     const pricePi = Number(task.pricePi ?? task.payPerWorker);
     setPayingTaskId(task.id);
     try {
-      await payForTask({
-        taskId: task.id,
-        taskTitle: task.title,
+      const outcome = await executePiPayment({
         amount: pricePi,
-        workerUid: task.workerUid || '',
+        memo: `AFOMI Task - ${task.title}`,
+        metadata: {
+          type: 'task_escrow',
+          taskId: task.id,
+          productId: task.id,
+          workerUid: task.workerUid || '',
+          app: 'AFOMI',
+        },
       });
+      if (!outcome.ok) {
+        console.log('Task payment error:', outcome.error);
+        window.alert(
+          outcome.error === 'Server approval timed out'
+            ? 'Server approval timed out'
+            : outcome.error || 'Tap Pay again for fresh payment'
+        );
+        return;
+      }
       const successMsg = 'Payment held in escrow!';
       showToast(successMsg, 'success');
       window.alert(successMsg);
@@ -631,7 +645,6 @@ export const PostTaskPage: React.FC = () => {
   const [deadline, setDeadline] = useState('2026-12-10');
   const [difficulty, setDifficulty] = useState<Task['difficulty']>('Easy');
   const [estimatedTime, setEstimatedTime] = useState('15 mins');
-  const [simulateFailure, setSimulateFailure] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [paying, setPaying] = useState(false);
 
@@ -672,7 +685,6 @@ export const PostTaskPage: React.FC = () => {
         deadline,
         difficulty,
         estimatedTime,
-        simulateFailure,
       });
       if (res.ok) {
         window.alert('Payment held in escrow!');
@@ -905,16 +917,6 @@ export const PostTaskPage: React.FC = () => {
               </button>
             </div>
           )}
-
-          <label className="flex items-center gap-2.5 text-xs text-[#645E72] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={simulateFailure}
-              onChange={(e) => setSimulateFailure(e.target.checked)}
-              className="rounded border-[#E7E3EE]"
-            />
-            <span>Test safeguard: Simulate Pi payment failure (verifies task is NOT posted)</span>
-          </label>
 
           <div className="flex flex-col sm:flex-row gap-3">
             <button
