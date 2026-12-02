@@ -19,6 +19,8 @@ import {
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag } from '../components/AfomiUI';
 import { GENERATED_IMAGES } from '../data/seedData';
+import { loginWithPi as piSdkLogin } from '../lib/piAuth';
+import { clearStalePaymentStorage, payForProduct, resetPiPaymentLock } from '../lib/piPayments';
 import { validatePiAmount, validateRequired } from '../lib/validation';
 import { Course, Product, SubscriptionPlan } from '../types/afomi';
 
@@ -29,18 +31,17 @@ export const SubscriptionsPage: React.FC = () => {
     activeSubscriptions,
     availableBalance,
     piAuthLoading,
-    paymentPhase,
     loginWithPi,
-    subscribeWithEscrow,
+    completePiSignIn,
+    recordVerifiedSubscription,
     confirmSubscriptionDelivery,
     cancelSubscription,
-    showToast,
   } = useAfomi();
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('All');
   const [approvingPlan, setApprovingPlan] = useState<SubscriptionPlan | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
 
   const categories = ['All', 'Education', 'Foodstuff', 'Design', 'Airtime/Data', 'Fashion', 'Services'];
 
@@ -274,55 +275,85 @@ export const SubscriptionsPage: React.FC = () => {
               </div>
             )}
 
-            <div className="flex gap-3">
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={async (e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (submitting) return;
-                  setSubmitting(true);
-                  try {
-                    const res = await subscribeWithEscrow(approvingPlan.id);
-                    if (res.ok) {
-                      window.alert('Payment held in escrow!');
+            <div className="space-y-2.5">
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  disabled={isPaying}
+                  onClick={async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (isPaying || !approvingPlan) return;
+                    setIsPaying(true);
+                    let alertMessage = '';
+                    try {
+                      localStorage.removeItem('afomi_paymentId');
+                      sessionStorage.removeItem('afomi_last_failed_payment');
+                      sessionStorage.removeItem('afomi_stale_payment');
+                      clearStalePaymentStorage();
+
+                      const piUser = await piSdkLogin();
+                      completePiSignIn({ uid: piUser.uid, username: piUser.username });
+
+                      const result = await payForProduct({
+                        productId: approvingPlan.id,
+                        productTitle: approvingPlan.title,
+                        amount: approvingPlan.pricePi,
+                        memo: `AFOMI Subscription Escrow: ${approvingPlan.title}`,
+                        metadata: {
+                          type: 'subscription',
+                          planId: approvingPlan.id,
+                          app: 'AFOMI',
+                        },
+                        skipAuth: true,
+                        payerUid: piUser.uid,
+                      });
+                      recordVerifiedSubscription(approvingPlan.id, result);
+                      alertMessage = 'Payment held in escrow!';
                       setApprovingPlan(null);
-                    } else {
-                      console.log('Subscription payment error:', res.message);
-                      window.alert(
-                        res.message === 'Server approval timed out'
+                    } catch (err) {
+                      console.error(err);
+                      alertMessage =
+                        err instanceof Error && err.message === 'Server approval timed out'
                           ? 'Server approval timed out'
-                          : 'Tap Pay again for fresh payment'
-                      );
+                          : 'Tap Pay again for fresh payment';
+                    } finally {
+                      setIsPaying(false);
                     }
-                  } catch (err) {
-                    console.log('Subscription payment exception:', err);
-                    window.alert(
-                      err instanceof Error && err.message === 'Server approval timed out'
-                        ? 'Server approval timed out'
-                        : 'Tap Pay again for fresh payment'
-                    );
-                  } finally {
-                    setSubmitting(false);
-                  }
-                }}
-                className="flex-1 min-h-[46px] rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-300 disabled:text-slate-600 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>
-                  {submitting
-                    ? paymentPhase || 'Verifying on Pi Testnet...'
-                    : `Approve & Lock ${approvingPlan.pricePi.toFixed(2)} Pi`}
-                </span>
-              </button>
+                    if (alertMessage) {
+                      setTimeout(() => window.alert(alertMessage), 0);
+                    }
+                  }}
+                  className="flex-1 min-h-[46px] rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-300 disabled:text-slate-600 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isPaying && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>
+                    {isPaying
+                      ? 'Verifying Pi Payment...'
+                      : `Pay ${approvingPlan.pricePi.toFixed(2)} Pi - Escrow`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isPaying}
+                  onClick={() => setApprovingPlan(null)}
+                  className="min-h-[46px] px-4 rounded-xl border border-[#E7E3EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Close
+                </button>
+              </div>
               <button
                 type="button"
-                disabled={submitting}
-                onClick={() => setApprovingPlan(null)}
-                className="min-h-[46px] px-4 rounded-xl border border-[#E7E3EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                onClick={() => {
+                  setIsPaying(false);
+                  resetPiPaymentLock();
+                  localStorage.removeItem('afomi_paymentId');
+                  sessionStorage.clear();
+                  window.location.reload();
+                }}
+                className="w-full min-h-[38px] rounded-xl border border-[#E7E3EE] bg-white text-xs font-semibold text-[#645E72] hover:text-[#1A1625] cursor-pointer"
               >
-                Cancel
+                Cancel / Reset
               </button>
             </div>
           </div>

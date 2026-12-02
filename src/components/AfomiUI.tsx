@@ -19,7 +19,8 @@ import {
 } from 'lucide-react';
 import { useAfomi } from '../context/AfomiContext';
 import { AFOMI_LOGO_URL } from '../data/seedData';
-import { executePiPayment } from '../lib/piPayments';
+import { loginWithPi as piSdkLogin } from '../lib/piAuth';
+import { clearStalePaymentStorage, payForProduct } from '../lib/piPayments';
 import { AppRoute, EscrowStatus } from '../types/afomi';
 import { AdminPinModal } from './AdminPinModal';
 
@@ -262,8 +263,17 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
     e.stopPropagation();
     if (testingPi) return;
     setTestingPi(true);
+    let alertMessage = '';
     try {
-      const outcome = await executePiPayment({
+      localStorage.removeItem('afomi_paymentId');
+      sessionStorage.removeItem('afomi_last_failed_payment');
+      sessionStorage.removeItem('afomi_stale_payment');
+      clearStalePaymentStorage();
+
+      const piUser = await piSdkLogin();
+      await payForProduct({
+        productId: 'test',
+        productTitle: 'Test 1.0 Pi Payment',
         amount: 1.0,
         memo: 'AFOMI Test Payment (1.0 Pi)',
         metadata: {
@@ -272,22 +282,21 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
           itemId: 'test',
           app: 'AFOMI',
         },
+        skipAuth: true,
+        payerUid: piUser.uid,
       });
-      if (outcome.ok) {
-        window.alert('Payment held in escrow!');
-      } else {
-        console.log('Footer test payment error:', outcome.error);
-        window.alert(
-          outcome.error === 'Server approval timed out'
-            ? 'Server approval timed out'
-            : outcome.error || 'Tap Pay again for fresh payment'
-        );
-      }
+      alertMessage = 'Payment held in escrow!';
     } catch (err) {
-      console.log('Footer test payment exception:', err);
-      window.alert('Tap Pay again for fresh payment');
+      console.error(err);
+      alertMessage =
+        err instanceof Error && err.message === 'Server approval timed out'
+          ? 'Server approval timed out'
+          : 'Tap Pay again for fresh payment';
     } finally {
       setTestingPi(false);
+    }
+    if (alertMessage) {
+      setTimeout(() => window.alert(alertMessage), 0);
     }
   };
 

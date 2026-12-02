@@ -238,6 +238,7 @@ interface AfomiContextValue extends AfomiState {
   markAllNotificationsRead: () => void;
   // Task Escrow
   postTaskWithEscrow: (payload: PostTaskPayload) => Promise<{ ok: boolean; message: string; taskId?: string }>;
+  recordVerifiedTask: (payload: PostTaskPayload, piIds: { paymentId: string; txid: string }) => string;
   submitTaskWork: (taskId: string, submissionText: string, submissionImage?: string) => { ok: boolean; message: string };
   reviewTaskSubmission: (
     submissionId: string,
@@ -252,6 +253,11 @@ interface AfomiContextValue extends AfomiState {
   removeFromCart: (productId: string) => void;
   checkoutCartWithEscrow: () => Promise<{ ok: boolean; message: string }>;
   buyNowWithEscrow: (product: Product) => Promise<{ ok: boolean; message: string }>;
+  recordVerifiedOrders: (
+    items: CartItem[],
+    piIds: { paymentId: string; txid: string },
+    clearCartAfter: boolean
+  ) => void;
   markOrderShipped: (orderId: string) => void;
   confirmOrderDelivery: (orderId: string) => void;
   autoReleaseOrder3Days: (orderId: string) => void;
@@ -259,6 +265,7 @@ interface AfomiContextValue extends AfomiState {
   resolveOrderDispute: (orderId: string, resolution: 'REFUND_BUYER' | 'RELEASE_SELLER') => void;
   // Subscriptions
   subscribeWithEscrow: (planId: string) => Promise<{ ok: boolean; message: string }>;
+  recordVerifiedSubscription: (planId: string, piIds: { paymentId: string; txid: string }) => void;
   confirmSubscriptionDelivery: (activeSubId: string) => void;
   cancelSubscription: (activeSubId: string) => void;
   // Shop & Wallet
@@ -423,7 +430,12 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         adminUsers: exists
           ? prev.adminUsers.map((u) => (u.email === nextUser.email ? { ...u, ...nextUser } : u))
           : [nextUser, ...prev.adminUsers],
-        route: nextUser.kycVerified ? 'home' : 'kyc',
+        route:
+          prev.route === 'splash' || prev.route === 'auth'
+            ? nextUser.kycVerified
+              ? 'home'
+              : 'kyc'
+            : prev.route,
       };
     });
     showToast(`Pi authenticated as ${formattedUsername}.`, 'success');
@@ -577,6 +589,23 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, message: paymentOutcome.error || 'Tap Pay again for fresh payment' };
     }
 
+    const recordedTaskId = recordVerifiedTask(payload, {
+      paymentId: paymentOutcome.paymentId || `pi_${Date.now()}`,
+      txid: paymentOutcome.txid || '',
+    });
+    return { ok: true, message: 'Task Posted. Funds Locked in Escrow.', taskId: recordedTaskId };
+  };
+
+  const recordVerifiedTask = (
+    payload: PostTaskPayload,
+    piIds: { paymentId: string; txid: string }
+  ): string => {
+    const cleanTitle = sanitizeText(payload.title, 120);
+    const workersBudget = Number((payload.payPerWorker * payload.totalWorkers).toFixed(2));
+    const afomiFee = Number((workersBudget * feeRate).toFixed(2));
+    const totalToLock = Number((workersBudget + afomiFee).toFixed(2));
+    const newTaskId = `task-${Date.now()}`;
+
     const newTask: Task = {
       id: newTaskId,
       title: cleanTitle,
@@ -596,8 +625,8 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       exampleOutput: sanitizeText(payload.exampleOutput, 240) || 'Clear proof matching all instructions.',
       status: 'OPEN',
       createdAt: '2026-11-25',
-      piPaymentId: paymentOutcome.paymentId,
-      piTxId: paymentOutcome.txid,
+      piPaymentId: piIds.paymentId,
+      piTxId: piIds.txid,
     };
 
     setState((prev) => ({
@@ -616,8 +645,8 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           netAmountPi: workersBudget,
           status: 'LOCKED',
           counterparty: `${payload.totalWorkers} Worker Spots`,
-          notes: `Verified Pi Testnet Payment (${paymentOutcome.paymentId}). Locked ${workersBudget.toFixed(2)} Pi + ${afomiFee.toFixed(2)} Pi fee.`,
-          piPaymentId: paymentOutcome.paymentId,
+          notes: `Verified Pi Testnet Payment (${piIds.paymentId}). Locked ${workersBudget.toFixed(2)} Pi + ${afomiFee.toFixed(2)} Pi fee.`,
+          piPaymentId: piIds.paymentId,
         },
         ...prev.escrowTransactions,
       ],
@@ -646,7 +675,7 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
 
     showToast('Task Posted. Pi Testnet payment verified & locked in Escrow.', 'success');
-    return { ok: true, message: 'Task Posted. Funds Locked in Escrow.', taskId: newTaskId };
+    return newTaskId;
   };
 
   const submitTaskWork = (taskId: string, submissionText: string, submissionImage?: string) => {
@@ -937,6 +966,28 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, message: paymentOutcome.error || 'Payment failed.' };
     }
 
+    recordVerifiedOrders(
+      items,
+      {
+        paymentId: paymentOutcome.paymentId || `pi_${Date.now()}`,
+        txid: paymentOutcome.txid || '',
+      },
+      clearCartAfter
+    );
+    return { ok: true, message: 'Payment Locked in Escrow.' };
+  };
+
+  const recordVerifiedOrders = (
+    items: CartItem[],
+    piIds: { paymentId: string; txid: string },
+    clearCartAfter: boolean
+  ) => {
+    const total = Number(
+      items.reduce((sum, item) => sum + item.product.pricePi * item.quantity, 0).toFixed(2)
+    );
+    if (total <= 0) return;
+    const orderBatchId = `ord-${Date.now()}`;
+
     const newOrders: MarketOrder[] = items.map((item, idx) => {
       const gross = Number((item.product.pricePi * item.quantity).toFixed(2));
       const fee = Number((gross * feeRate).toFixed(2));
@@ -956,8 +1007,8 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         status: 'ESCROW_LOCKED',
         createdAt: '2026-11-25',
         autoReleaseDaysLeft: 3,
-        piPaymentId: paymentOutcome.paymentId,
-        piTxId: paymentOutcome.txid,
+        piPaymentId: piIds.paymentId,
+        piTxId: piIds.txid,
       };
     });
 
@@ -971,8 +1022,8 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       netAmountPi: o.sellerNetPi,
       status: 'LOCKED',
       counterparty: o.sellerName,
-      notes: `Verified Pi Testnet payment (${paymentOutcome.paymentId}). Locked in Escrow until delivery confirmation.`,
-      piPaymentId: paymentOutcome.paymentId,
+      notes: `Verified Pi Testnet payment (${piIds.paymentId}). Locked in Escrow until delivery confirmation.`,
+      piPaymentId: piIds.paymentId,
     }));
 
     setState((prev) => ({
@@ -1007,7 +1058,6 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
 
     showToast('Payment Verified & Locked in Escrow — Seller will now prepare your order.', 'success');
-    return { ok: true, message: 'Payment Locked in Escrow.' };
   };
 
   const checkoutCartWithEscrow = () =>
@@ -1147,6 +1197,21 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, message: paymentOutcome.error || 'Tap Pay again for fresh payment' };
     }
 
+    recordVerifiedSubscription(planId, {
+      paymentId: paymentOutcome.paymentId || `pi_${Date.now()}`,
+      txid: paymentOutcome.txid || '',
+    });
+    return { ok: true, message: 'Subscription approved and locked in Escrow.' };
+  };
+
+  const recordVerifiedSubscription = (
+    planId: string,
+    piIds: { paymentId: string; txid: string }
+  ) => {
+    const plan = state.subscriptionPlans.find((p) => p.id === planId);
+    if (!plan) return;
+
+    const subId = `act-sub-${Date.now()}`;
     const fee = Number((plan.pricePi * feeRate).toFixed(2));
     const net = Number((plan.pricePi - fee).toFixed(2));
     const newSub: ActiveSubscription = {
@@ -1161,7 +1226,7 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       escrowStatus: 'LOCKED',
       status: 'ACTIVE',
       approvedAt: '2026-11-25',
-      piPaymentId: paymentOutcome.paymentId,
+      piPaymentId: piIds.paymentId,
     };
 
     setState((prev) => ({
@@ -1180,8 +1245,8 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           netAmountPi: net,
           status: 'LOCKED',
           counterparty: plan.providerName,
-          notes: `Verified Pi Testnet (${paymentOutcome.paymentId}). Subscription cycle locked in Escrow.`,
-          piPaymentId: paymentOutcome.paymentId,
+          notes: `Verified Pi Testnet (${piIds.paymentId}). Subscription cycle locked in Escrow.`,
+          piPaymentId: piIds.paymentId,
         },
         ...prev.escrowTransactions,
       ],
@@ -1627,6 +1692,7 @@ Earn Pi with your own hand: translate African languages, verify retail prices, s
     showToast,
     markAllNotificationsRead,
     postTaskWithEscrow,
+    recordVerifiedTask,
     submitTaskWork,
     reviewTaskSubmission,
     autoApproveSubmission48h,
@@ -1636,12 +1702,14 @@ Earn Pi with your own hand: translate African languages, verify retail prices, s
     removeFromCart,
     checkoutCartWithEscrow,
     buyNowWithEscrow,
+    recordVerifiedOrders,
     markOrderShipped,
     confirmOrderDelivery,
     autoReleaseOrder3Days,
     disputeOrder,
     resolveOrderDispute,
     subscribeWithEscrow,
+    recordVerifiedSubscription,
     confirmSubscriptionDelivery,
     cancelSubscription,
     saveShop,

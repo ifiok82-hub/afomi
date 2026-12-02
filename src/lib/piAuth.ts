@@ -20,6 +20,7 @@ declare global {
       ) => void;
     };
     __AFOMI_PI_SESSION__?: PiSession | null;
+    __afomi_paying?: boolean;
   }
 }
 
@@ -33,6 +34,7 @@ export type PiSession = {
   username: string;
   accessToken?: string;
   appStudioVerified?: boolean;
+  authenticatedAt?: number;
 };
 
 let piInitPromise: Promise<void> | null = null;
@@ -154,6 +156,7 @@ export async function afomiPiLogin(): Promise<PiSession> {
       username: sdkUsername || 'Pioneer',
       accessToken,
       appStudioVerified: false,
+      authenticatedAt: Date.now(),
     };
     window.__AFOMI_PI_SESSION__ = session;
 

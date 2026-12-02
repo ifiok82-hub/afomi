@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag, PiValue } from '../components/AfomiUI';
-import { executePiPayment } from '../lib/piPayments';
+import { loginWithPi as piSdkLogin } from '../lib/piAuth';
+import { clearStalePaymentStorage, payForProduct, resetPiPaymentLock } from '../lib/piPayments';
 import { Product, ProductCategory } from '../types/afomi';
 
 const MARKET_CATEGORIES: ProductCategory[] = [
@@ -42,13 +43,13 @@ export const MarketplaceScreen: React.FC<{
     user,
     availableBalance,
     nairaRate,
-    paymentPhase,
     piAuthLoading,
     loginWithPi,
+    completePiSignIn,
     addToCart,
     updateCartQty,
     removeFromCart,
-    checkoutCartWithEscrow,
+    recordVerifiedOrders,
     confirmOrderDelivery,
     autoReleaseOrder3Days,
     disputeOrder,
@@ -68,7 +69,8 @@ export const MarketplaceScreen: React.FC<{
   const [disputeReason, setDisputeReason] = useState('');
   const [reportTarget, setReportTarget] = useState<Product | null>(null);
   const [reportReason, setReportReason] = useState('');
-  const [paying, setPaying] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
+  const [payError, setPayError] = useState('');
 
   const isCartOpen = cartDrawerOpen || localCartOpen;
   const closeCart = () => {
@@ -102,35 +104,65 @@ export const MarketplaceScreen: React.FC<{
     [cart]
   );
 
+  const handleResetPayment = () => {
+    setIsPaying(false);
+    setPayError('');
+    resetPiPaymentLock();
+    localStorage.removeItem('afomi_paymentId');
+    sessionStorage.clear();
+    window.location.reload();
+  };
+
   const handleCheckout = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    if (paying) return;
-    setPaying(true);
+    if (isPaying || cartTotalPi <= 0) return;
+    setIsPaying(true);
+    setPayError('');
+    let alertMessage = '';
     try {
-      const res = await checkoutCartWithEscrow();
-      if (res.ok) {
-        const successMsg = 'Payment held in escrow!';
-        window.alert(successMsg);
-        closeCart();
-        setTab('orders');
-      } else {
-        console.log('Checkout payment error:', res.message);
-        window.alert(
-          res.message === 'Server approval timed out'
-            ? 'Server approval timed out'
-            : 'Tap Pay again for fresh payment'
-        );
-      }
+      localStorage.removeItem('afomi_paymentId');
+      sessionStorage.removeItem('afomi_last_failed_payment');
+      sessionStorage.removeItem('afomi_stale_payment');
+      clearStalePaymentStorage();
+
+      const piUser = await piSdkLogin(); // Popup 1: Allow username & payments
+      completePiSignIn({ uid: piUser.uid, username: piUser.username });
+
+      const firstProductId = cart.length === 1 ? cart[0].product.id : 'market-cart';
+      const memo = `AFOMI Marketplace Escrow (${cart.length} item${cart.length > 1 ? 's' : ''})`;
+      const result = await payForProduct({
+        productId: firstProductId,
+        productTitle: memo,
+        amount: cartTotalPi,
+        memo,
+        metadata: {
+          type: 'market',
+          productId: firstProductId,
+          itemCount: cart.length,
+          app: 'AFOMI',
+        },
+        skipAuth: true,
+        payerUid: piUser.uid,
+      }); // Popup 2: Approve Payment
+
+      recordVerifiedOrders(cart, result, true);
+      alertMessage = 'Payment held in escrow!';
+      closeCart();
+      setTab('orders');
     } catch (err: unknown) {
-      console.log('Checkout payment error:', err);
-      window.alert(
+      console.error(err);
+      const msg =
         err instanceof Error && err.message === 'Server approval timed out'
           ? 'Server approval timed out'
-          : 'Tap Pay again for fresh payment'
-      );
+          : 'Tap Pay again for fresh payment';
+      setPayError(msg);
+      alertMessage = msg;
     } finally {
-      setPaying(false);
+      setIsPaying(false);
+    }
+    if (alertMessage) {
+      setTimeout(() => window.alert(alertMessage), 0);
     }
   };
 
@@ -140,12 +172,27 @@ export const MarketplaceScreen: React.FC<{
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    if (paying) return;
-    setPaying(true);
+    if (isPaying) return;
+    setIsPaying(true);
+    setPayError('');
+    let alertMessage = '';
     try {
-      const outcome = await executePiPayment({
-        amount: Number(product.pricePi),
-        memo: `AFOMI Product - ${product.title || product.name}`,
+      localStorage.removeItem('afomi_paymentId');
+      sessionStorage.removeItem('afomi_last_failed_payment');
+      sessionStorage.removeItem('afomi_stale_payment');
+      clearStalePaymentStorage();
+
+      const piUser = await piSdkLogin(); // Popup 1: Allow username & payments
+      completePiSignIn({ uid: piUser.uid, username: piUser.username });
+
+      const price = Number(product.pricePi);
+      const memo = `AFOMI Product - ${product.title || product.name}`;
+      const result = await payForProduct({
+        productId: product.id,
+        productTitle: product.title || product.name,
+        amount: price,
+        sellerUid: product.sellerUid || '',
+        memo,
         metadata: {
           type: 'product_escrow',
           productId: product.id,
@@ -153,30 +200,27 @@ export const MarketplaceScreen: React.FC<{
           sellerUid: product.sellerUid || '',
           app: 'AFOMI',
         },
-      });
-      if (!outcome.ok) {
-        console.log('Product payment error:', outcome.error);
-        window.alert(
-          outcome.error === 'Server approval timed out'
-            ? 'Server approval timed out'
-            : outcome.error || 'Tap Pay again for fresh payment'
-        );
-        return;
-      }
-      const successMsg = 'Payment held in escrow!';
-      showToast(successMsg, 'success');
-      window.alert(successMsg);
+        skipAuth: true,
+        payerUid: piUser.uid,
+      }); // Popup 2: Approve Payment
+
+      recordVerifiedOrders([{ product, quantity: 1 }], result, false);
+      alertMessage = 'Payment held in escrow!';
       setSelectedProduct(null);
       setTab('orders');
     } catch (err: unknown) {
-      console.log('Product payment error:', err);
-      window.alert(
+      console.error(err);
+      const msg =
         err instanceof Error && err.message === 'Server approval timed out'
           ? 'Server approval timed out'
-          : 'Tap Pay again for fresh payment'
-      );
+          : 'Tap Pay again for fresh payment';
+      setPayError(msg);
+      alertMessage = msg;
     } finally {
-      setPaying(false);
+      setIsPaying(false);
+    }
+    if (alertMessage) {
+      setTimeout(() => window.alert(alertMessage), 0);
     }
   };
 
@@ -509,41 +553,47 @@ export const MarketplaceScreen: React.FC<{
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row gap-3">
+              <div className="space-y-2.5">
+                {payError && (
+                  <p className="text-xs font-medium text-[#645E72]">{payError}</p>
+                )}
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <button
+                    type="button"
+                    disabled={isPaying}
+                    onClick={(e) => void handleBuyNow(e, selectedProduct)}
+                    className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isPaying ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
+                        <span>Verifying Pi Payment...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-4 h-4 text-[#FFC107]" />
+                        <span>Pay {Number(selectedProduct.pricePi).toFixed(2)} Pi - Escrow</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addToCart(selectedProduct, 1);
+                      setSelectedProduct(null);
+                      setLocalCartOpen(true);
+                    }}
+                    className="min-h-[48px] px-6 rounded-2xl bg-[#FFC107] hover:bg-[#f0b400] text-[#2B1F00] font-bold text-sm cursor-pointer"
+                  >
+                    Add to Cart
+                  </button>
+                </div>
                 <button
                   type="button"
-                  disabled={paying}
-                  onClick={(e) => void handleBuyNow(e, selectedProduct)}
-                  className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  onClick={handleResetPayment}
+                  className="w-full min-h-[40px] rounded-xl border border-[#E7E3EE] bg-white text-xs font-semibold text-[#645E72] hover:text-[#1A1625] cursor-pointer"
                 >
-                  {paying ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                      <span>
-                        {paymentPhase === 'approving'
-                          ? 'Server Approving...'
-                          : paymentPhase === 'completing'
-                          ? 'Verifying Tx...'
-                          : 'Processing Pi Payment...'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-4 h-4 text-[#FFC107]" />
-                      <span>Buy Now with Pi (Lock in Escrow)</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    addToCart(selectedProduct, 1);
-                    setSelectedProduct(null);
-                    setLocalCartOpen(true);
-                  }}
-                  className="min-h-[48px] px-6 rounded-2xl bg-[#FFC107] hover:bg-[#f0b400] text-[#2B1F00] font-bold text-sm cursor-pointer"
-                >
-                  Add to Cart
+                  Cancel / Reset
                 </button>
               </div>
             </div>
@@ -647,23 +697,33 @@ export const MarketplaceScreen: React.FC<{
                     {piAuthLoading ? 'Connecting Pi Testnet...' : 'Login with Pi'}
                   </button>
                 )}
+                {payError && (
+                  <p className="text-xs font-medium text-[#645E72]">{payError}</p>
+                )}
                 <button
                   type="button"
-                  disabled={paying}
+                  disabled={isPaying}
                   onClick={(e) => void handleCheckout(e)}
                   className="w-full min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  {paying ? (
+                  {isPaying ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                      <span>Verifying Pi Payment on Backend...</span>
+                      <span>Verifying Pi Payment...</span>
                     </>
                   ) : (
                     <>
                       <Lock className="w-4 h-4 text-[#FFC107]" />
-                      <span>Pay with Pi (Lock in Escrow)</span>
+                      <span>Pay {cartTotalPi.toFixed(2)} Pi - Escrow</span>
                     </>
                   )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetPayment}
+                  className="w-full min-h-[40px] rounded-xl border border-[#E7E3EE] bg-white text-xs font-semibold text-[#645E72] hover:text-[#1A1625] cursor-pointer"
+                >
+                  Cancel / Reset
                 </button>
               </div>
             )}

@@ -1,17 +1,25 @@
-import { afomiPiLogin } from './piAuth';
+import { afomiPiLogin, getPiSession } from './piAuth';
 
 export interface PayForTaskParams {
-  taskId: string;
-  taskTitle: string;
+  taskId?: string;
+  taskTitle?: string;
   amount: number;
   workerUid?: string;
+  memo?: string;
+  metadata?: Record<string, unknown>;
+  skipAuth?: boolean;
+  payerUid?: string;
 }
 
 export interface PayForProductParams {
-  productId: string;
-  productTitle: string;
+  productId?: string;
+  productTitle?: string;
   amount: number;
   sellerUid?: string;
+  memo?: string;
+  metadata?: Record<string, unknown>;
+  skipAuth?: boolean;
+  payerUid?: string;
 }
 
 export interface PiU2APaymentResult {
@@ -23,6 +31,8 @@ export interface PiPaymentCallbacks {
   amount: number;
   memo: string;
   metadata: Record<string, unknown>;
+  skipAuth?: boolean;
+  payerUid?: string;
   onPhase?: (phase: 'creating' | 'approving' | 'completing' | 'verified') => void;
 }
 
@@ -39,14 +49,30 @@ const COMPLETION_TIMEOUT_MSG = 'Server completion timed out';
 const STALE_PAYMENT_MSG = 'Tap Pay again for fresh payment';
 const APPROVE_TIMEOUT_MS = 8000;
 const COMPLETE_TIMEOUT_MS = 8000;
+const CREATE_PAYMENT_TIMEOUT_MS = 120000;
 
 const approvedPaymentIds = new Set<string>();
 const inFlightApprovals = new Map<string, Promise<void>>();
 const completedPaymentIds = new Set<string>();
 const inFlightCompletions = new Map<string, Promise<void>>();
 
+export function resetPiPaymentLock(): void {
+  if (typeof window !== 'undefined') {
+    window.__afomi_paying = false;
+  }
+  inFlightApprovals.clear();
+  inFlightCompletions.clear();
+}
+
 export function clearStalePaymentStorage(): void {
-  const keys = ['afomi_stale_payment', 'afomi_last_payment_id', 'pi_payment_id', 'paymentId'];
+  const keys = [
+    'afomi_paymentId',
+    'afomi_last_failed_payment',
+    'afomi_stale_payment',
+    'afomi_last_payment_id',
+    'pi_payment_id',
+    'paymentId',
+  ];
   for (const key of keys) {
     try {
       if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(key);
@@ -231,7 +257,11 @@ export async function checkServerIncompletePayments(): Promise<number> {
 }
 
 export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPaymentOutcome> {
-  const { amount, memo, metadata, onPhase } = params;
+  const { amount, memo, metadata, skipAuth, payerUid: providedPayerUid, onPhase } = params;
+
+  if (typeof window !== 'undefined' && window.__afomi_paying) {
+    throw new Error('Payment already in progress');
+  }
 
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1000) {
     return {
@@ -249,8 +279,18 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
 
   try {
     clearStalePaymentStorage();
-    const session = await afomiPiLogin();
+
+    const existingSession = getPiSession();
+    const session =
+      skipAuth && existingSession?.accessToken
+        ? existingSession
+        : await afomiPiLogin();
+    const activePayerUid = providedPayerUid || session.uid;
     clearStalePaymentStorage();
+
+    if (window.__afomi_paying) {
+      throw new Error('Payment already in progress');
+    }
 
     const Pi = window.Pi;
     if (!Pi?.createPayment) {
@@ -279,110 +319,134 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
     const itemId = String(productId || taskId || metadata.id || `afomi_${Date.now()}`);
     const cleanAmount = Number(amount.toFixed(7));
 
-    return await new Promise<PiPaymentOutcome>((resolve) => {
-      let settled = false;
-      const resolveOnce = (outcome: PiPaymentOutcome) => {
-        if (settled) return;
-        settled = true;
-        resolve(outcome);
-      };
+    window.__afomi_paying = true;
+    try {
+      return await new Promise<PiPaymentOutcome>((resolve) => {
+        let settled = false;
+        let safetyTimer: ReturnType<typeof setTimeout> | undefined;
+        const resolveOnce = (outcome: PiPaymentOutcome) => {
+          if (settled) return;
+          settled = true;
+          if (safetyTimer) clearTimeout(safetyTimer);
+          resolve(outcome);
+        };
 
-      onPhase?.('creating');
-      const maybePromise = Pi.createPayment!(
-        {
-          amount: cleanAmount,
-          memo: memo.slice(0, 100),
-          metadata: {
-            ...metadata,
-            productId,
-            itemId,
-            payerUid: session.uid,
-            app: 'AFOMI',
-          },
-        },
-        {
-          onReadyForServerApproval: async (paymentId: string) => {
-            try {
-              onPhase?.('approving');
-              await approvePaymentOnce({
-                paymentId,
-                amount: cleanAmount,
-                payerUid: session.uid,
+        safetyTimer = setTimeout(() => {
+          clearStalePaymentStorage();
+          resolveOnce({ ok: false, error: STALE_PAYMENT_MSG });
+        }, CREATE_PAYMENT_TIMEOUT_MS);
+
+        onPhase?.('creating');
+        try {
+          const maybePromise = Pi.createPayment!(
+            {
+              amount: cleanAmount,
+              memo: memo.slice(0, 100),
+              metadata: {
+                ...metadata,
                 productId,
-                itemType,
-                baseAmount,
-              });
-            } catch (err) {
-              const errMsg =
-                err instanceof Error ? err.message : STALE_PAYMENT_MSG;
-              resolveOnce({ ok: false, paymentId, error: errMsg });
-              throw err instanceof Error ? err : new Error(errMsg);
+                itemId,
+                payerUid: activePayerUid,
+                app: 'AFOMI',
+              },
+            },
+            {
+              onReadyForServerApproval: async (paymentId: string) => {
+                try {
+                  onPhase?.('approving');
+                  await approvePaymentOnce({
+                    paymentId,
+                    amount: cleanAmount,
+                    payerUid: activePayerUid,
+                    productId,
+                    itemType,
+                    baseAmount,
+                  });
+                } catch (err) {
+                  const errMsg =
+                    err instanceof Error ? err.message : STALE_PAYMENT_MSG;
+                  resolveOnce({ ok: false, paymentId, error: errMsg });
+                  throw err instanceof Error ? err : new Error(errMsg);
+                }
+              },
+              onReadyForServerCompletion: async (paymentId: string, txid: string) => {
+                try {
+                  onPhase?.('completing');
+                  await completePaymentOnce({
+                    paymentId,
+                    txid,
+                    amount: cleanAmount,
+                    payerUid: activePayerUid,
+                    productId,
+                    itemType,
+                    baseAmount,
+                  });
+                  onPhase?.('verified');
+                  resolveOnce({ ok: true, paymentId, txid });
+                } catch (err) {
+                  resolveOnce({
+                    ok: false,
+                    paymentId,
+                    txid,
+                    error: err instanceof Error ? err.message : STALE_PAYMENT_MSG,
+                  });
+                }
+              },
+              onCancel: (paymentId: string) => {
+                clearStalePaymentStorage();
+                resolveOnce({
+                  ok: false,
+                  paymentId,
+                  cancelled: true,
+                  error: 'Payment cancelled by user. Escrow funds were NOT locked.',
+                });
+              },
+              onError: (error: unknown, payment?: { identifier?: string }) => {
+                console.log('Pi.createPayment onError:', error, payment);
+                clearStalePaymentStorage();
+                const msg =
+                  error instanceof Error
+                    ? error.message
+                    : error && typeof error === 'object' && 'message' in error
+                    ? String((error as { message: unknown }).message)
+                    : typeof error === 'string'
+                    ? error
+                    : STALE_PAYMENT_MSG;
+                resolveOnce({
+                  ok: false,
+                  paymentId: payment?.identifier || undefined,
+                  error: msg || STALE_PAYMENT_MSG,
+                });
+              },
             }
-          },
-          onReadyForServerCompletion: async (paymentId: string, txid: string) => {
-            try {
-              onPhase?.('completing');
-              await completePaymentOnce({
-                paymentId,
-                txid,
-                amount: cleanAmount,
-                payerUid: session.uid,
-                productId,
-                itemType,
-                baseAmount,
-              });
-              onPhase?.('verified');
-              resolveOnce({ ok: true, paymentId, txid });
-            } catch (err) {
+          ) as unknown;
+
+          if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+            (maybePromise as Promise<unknown>).catch((err: unknown) => {
+              console.log('Pi.createPayment rejected:', err);
+              clearStalePaymentStorage();
               resolveOnce({
                 ok: false,
-                paymentId,
-                txid,
                 error: err instanceof Error ? err.message : STALE_PAYMENT_MSG,
               });
-            }
-          },
-          onCancel: (paymentId: string) => {
-            clearStalePaymentStorage();
-            resolveOnce({
-              ok: false,
-              paymentId,
-              cancelled: true,
-              error: 'Payment cancelled by user. Escrow funds were NOT locked.',
             });
-          },
-          onError: (error: unknown, payment?: { identifier?: string }) => {
-            console.log('Pi.createPayment onError:', error, payment);
-            clearStalePaymentStorage();
-            const msg =
-              error instanceof Error
-                ? error.message
-                : error && typeof error === 'object' && 'message' in error
-                ? String((error as { message: unknown }).message)
-                : typeof error === 'string'
-                ? error
-                : STALE_PAYMENT_MSG;
-            resolveOnce({
-              ok: false,
-              paymentId: payment?.identifier || undefined,
-              error: msg || STALE_PAYMENT_MSG,
-            });
-          },
-        }
-      ) as unknown;
-
-      if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
-        (maybePromise as Promise<unknown>).catch((err: unknown) => {
-          console.log('Pi.createPayment rejected:', err);
+          }
+        } catch (syncErr) {
+          console.log('Pi.createPayment sync throw:', syncErr);
           clearStalePaymentStorage();
           resolveOnce({
             ok: false,
-            error: err instanceof Error ? err.message : STALE_PAYMENT_MSG,
+            error: syncErr instanceof Error ? syncErr.message : STALE_PAYMENT_MSG,
           });
-        });
-      }
-    });
+        }
+      });
+    } finally {
+      window.__afomi_paying = false;
+    }
   } catch (err) {
+    if (err instanceof Error && err.message === 'Payment already in progress') {
+      throw err;
+    }
     clearStalePaymentStorage();
     return {
       ok: false,
@@ -392,21 +456,30 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
 }
 
 export async function payForTask({
-  taskId,
-  taskTitle,
+  taskId = 'task',
+  taskTitle = 'Micro-Task',
   amount,
   workerUid = '',
+  memo,
+  metadata,
+  skipAuth,
+  payerUid,
 }: PayForTaskParams): Promise<PiU2APaymentResult> {
+  if (typeof window !== 'undefined' && window.__afomi_paying) {
+    throw new Error('Payment already in progress');
+  }
   const outcome = await executePiPayment({
     amount,
-    memo: `AFOMI Task - ${taskTitle}`,
-    metadata: {
+    memo: memo || `AFOMI Task - ${taskTitle}`,
+    metadata: metadata || {
       type: 'task_escrow',
       taskId,
       productId: taskId,
       workerUid,
       app: 'AFOMI',
     },
+    skipAuth,
+    payerUid,
   });
   if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
     throw new Error(outcome.error || STALE_PAYMENT_MSG);
@@ -415,21 +488,30 @@ export async function payForTask({
 }
 
 export async function payForProduct({
-  productId,
-  productTitle,
+  productId = 'market',
+  productTitle = 'Product',
   amount,
   sellerUid = '',
+  memo,
+  metadata,
+  skipAuth,
+  payerUid,
 }: PayForProductParams): Promise<PiU2APaymentResult> {
+  if (typeof window !== 'undefined' && window.__afomi_paying) {
+    throw new Error('Payment already in progress');
+  }
   const outcome = await executePiPayment({
     amount,
-    memo: `AFOMI Product - ${productTitle}`,
-    metadata: {
+    memo: memo || `AFOMI Product - ${productTitle}`,
+    metadata: metadata || {
       type: 'product_escrow',
       productId,
       itemId: productId,
       sellerUid,
       app: 'AFOMI',
     },
+    skipAuth,
+    payerUid,
   });
   if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
     throw new Error(outcome.error || STALE_PAYMENT_MSG);
