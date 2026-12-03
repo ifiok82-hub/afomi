@@ -40,27 +40,40 @@ const DATA_DIR = process.env.VERCEL
   : path.resolve(process.cwd(), 'data');
 const DB_FILE = path.resolve(DATA_DIR, 'afomi_server_db.json');
 
+function normalizeKeyCandidate(raw: string | undefined): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^Key\s+/i, '')
+    .trim();
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === 'demo' ||
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower.startsWith('your_') ||
+    lower.startsWith('replace') ||
+    lower.startsWith('<')
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
 export function getServerPiKeyInfo(): {
   apiKey: string;
   keySource: 'PI_NETWORK_API_KEY' | 'PI_API_KEY' | null;
 } {
-  const networkRaw = (process.env.PI_NETWORK_API_KEY || '').trim();
-  const legacyRaw = (process.env.PI_API_KEY || '').trim();
-  const raw = networkRaw || legacyRaw;
-  if (!raw || raw.toLowerCase() === 'demo') {
-    return { apiKey: '', keySource: null };
+  const networkKey = normalizeKeyCandidate(process.env.PI_NETWORK_API_KEY);
+  if (networkKey) {
+    return { apiKey: networkKey, keySource: 'PI_NETWORK_API_KEY' };
   }
-  const apiKey = raw
-    .replace(/^['"]|['"]$/g, '')
-    .replace(/^Key\s+/i, '')
-    .trim();
-  if (!apiKey) {
-    return { apiKey: '', keySource: null };
+  const legacyKey = normalizeKeyCandidate(process.env.PI_API_KEY);
+  if (legacyKey) {
+    return { apiKey: legacyKey, keySource: 'PI_API_KEY' };
   }
-  return {
-    apiKey,
-    keySource: networkRaw ? 'PI_NETWORK_API_KEY' : 'PI_API_KEY',
-  };
+  return { apiKey: '', keySource: null };
 }
 
 export function getServerPiApiKey(): string {

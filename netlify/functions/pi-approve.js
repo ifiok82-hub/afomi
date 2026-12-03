@@ -11,17 +11,37 @@ function jsonResponse(statusCode, body) {
   };
 }
 
-function resolveServerPiKey() {
-  const networkRaw = (process.env.PI_NETWORK_API_KEY || '').trim();
-  const legacyRaw = (process.env.PI_API_KEY || '').trim();
-  const raw = networkRaw || legacyRaw;
-  if (!raw) return { apiKey: '', keySource: null };
-  const apiKey = raw
+function normalizeKeyCandidate(raw) {
+  const cleaned = String(raw || '')
+    .trim()
     .replace(/^['"]|['"]$/g, '')
     .replace(/^Key\s+/i, '')
     .trim();
-  const keySource = networkRaw ? 'PI_NETWORK_API_KEY' : 'PI_API_KEY';
-  return { apiKey, keySource };
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === 'demo' ||
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower.startsWith('your_') ||
+    lower.startsWith('replace') ||
+    lower.startsWith('<')
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function resolveServerPiKey() {
+  const networkKey = normalizeKeyCandidate(process.env.PI_NETWORK_API_KEY);
+  if (networkKey) {
+    return { apiKey: networkKey, keySource: 'PI_NETWORK_API_KEY' };
+  }
+  const legacyKey = normalizeKeyCandidate(process.env.PI_API_KEY);
+  if (legacyKey) {
+    return { apiKey: legacyKey, keySource: 'PI_API_KEY' };
+  }
+  return { apiKey: '', keySource: null };
 }
 
 function derivePiStatus(payment, httpStatus) {

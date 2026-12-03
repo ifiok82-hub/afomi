@@ -11,7 +11,7 @@ const COOKIE_NAME = 'afomi_pi_session';
 const FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
-  return (process.env.SESSION_SECRET || process.env.PI_API_KEY || FALLBACK_SECRET).trim();
+  return (process.env.SESSION_SECRET || FALLBACK_SECRET).trim();
 }
 
 function base64UrlEncode(input: string): string {

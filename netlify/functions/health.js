@@ -1,3 +1,21 @@
+function hasValidKeyCandidate(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^Key\s+/i, '')
+    .trim();
+  if (!cleaned) return false;
+  const lower = cleaned.toLowerCase();
+  return !(
+    lower === 'demo' ||
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower.startsWith('your_') ||
+    lower.startsWith('replace') ||
+    lower.startsWith('<')
+  );
+}
+
 export const handler = async (event) => {
   if (event.httpMethod !== 'GET') {
     return {
@@ -7,9 +25,11 @@ export const handler = async (event) => {
     };
   }
 
-  const networkKey = (process.env.PI_NETWORK_API_KEY || '').trim();
-  const legacyKey = (process.env.PI_API_KEY || '').trim();
-  const keySource = networkKey ? 'PI_NETWORK_API_KEY' : legacyKey ? 'PI_API_KEY' : null;
+  const keySource = hasValidKeyCandidate(process.env.PI_NETWORK_API_KEY)
+    ? 'PI_NETWORK_API_KEY'
+    : hasValidKeyCandidate(process.env.PI_API_KEY)
+    ? 'PI_API_KEY'
+    : null;
 
   return {
     statusCode: 200,
