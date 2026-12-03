@@ -19,8 +19,12 @@ import {
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag } from '../components/AfomiUI';
 import { GENERATED_IMAGES } from '../data/seedData';
-import { loginWithPi as piSdkLogin } from '../lib/piAuth';
-import { clearStalePaymentStorage, payForProduct, resetPiPaymentLock } from '../lib/piPayments';
+import {
+  clearStalePaymentStorage,
+  executePiPayment,
+  type PiPaymentPhase,
+  resetPiPaymentLock,
+} from '../lib/piPayments';
 import { validatePiAmount, validateRequired } from '../lib/validation';
 import { Course, Product, SubscriptionPlan } from '../types/afomi';
 
@@ -42,6 +46,8 @@ export const SubscriptionsPage: React.FC = () => {
   const [catFilter, setCatFilter] = useState('All');
   const [approvingPlan, setApprovingPlan] = useState<SubscriptionPlan | null>(null);
   const [isPaying, setIsPaying] = useState(false);
+  const [paymentStatus, setPaymentStatus] = useState<PiPaymentPhase | ''>('');
+  const [payError, setPayError] = useState('');
 
   const categories = ['All', 'Education', 'Foodstuff', 'Design', 'Airtime/Data', 'Fashion', 'Services'];
 
@@ -276,6 +282,11 @@ export const SubscriptionsPage: React.FC = () => {
             )}
 
             <div className="space-y-2.5">
+              {(paymentStatus || payError) && (
+                <p className="text-xs font-medium text-[#645E72]">
+                  {isPaying ? paymentStatus : payError || paymentStatus}
+                </p>
+              )}
               <div className="flex gap-3">
                 <button
                   type="button"
@@ -285,19 +296,13 @@ export const SubscriptionsPage: React.FC = () => {
                     e.stopPropagation();
                     if (isPaying || !approvingPlan) return;
                     setIsPaying(true);
+                    setPaymentStatus('Initializing Pi Wallet.');
+                    setPayError('');
                     let alertMessage = '';
                     try {
-                      localStorage.removeItem('afomi_paymentId');
-                      sessionStorage.removeItem('afomi_last_failed_payment');
-                      sessionStorage.removeItem('afomi_stale_payment');
                       clearStalePaymentStorage();
 
-                      const piUser = await piSdkLogin();
-                      completePiSignIn({ uid: piUser.uid, username: piUser.username });
-
-                      const result = await payForProduct({
-                        productId: approvingPlan.id,
-                        productTitle: approvingPlan.title,
+                      const outcome = await executePiPayment({
                         amount: approvingPlan.pricePi,
                         memo: `AFOMI Subscription Escrow: ${approvingPlan.title}`,
                         metadata: {
@@ -305,18 +310,35 @@ export const SubscriptionsPage: React.FC = () => {
                           planId: approvingPlan.id,
                           app: 'AFOMI',
                         },
-                        skipAuth: true,
-                        payerUid: piUser.uid,
+                        onPhase: (phase) => setPaymentStatus(phase),
+                        onAuthenticated: (session) =>
+                          completePiSignIn({ uid: session.uid, username: session.username }),
                       });
-                      recordVerifiedSubscription(approvingPlan.id, result);
-                      alertMessage = 'Payment held in escrow!';
-                      setApprovingPlan(null);
+                      if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
+                        const msg =
+                          outcome.error ||
+                          (outcome.expired
+                            ? 'Payment expired. Subscription was NOT activated — tap Pay again.'
+                            : 'Payment was not completed. Tap Pay again.');
+                        setPayError(msg);
+                        alertMessage = msg;
+                      } else {
+                        recordVerifiedSubscription(approvingPlan.id, {
+                          paymentId: outcome.paymentId,
+                          txid: outcome.txid,
+                        });
+                        alertMessage = 'Payment successful. Funds held in escrow!';
+                        setApprovingPlan(null);
+                      }
                     } catch (err) {
                       console.error(err);
-                      alertMessage =
-                        err instanceof Error && err.message === 'Server approval timed out'
-                          ? 'Server approval timed out'
-                          : 'Tap Pay again for fresh payment';
+                      setPaymentStatus('Payment failed.');
+                      const msg =
+                        err instanceof Error
+                          ? err.message
+                          : 'Payment was not completed. Tap Pay again.';
+                      setPayError(msg);
+                      alertMessage = msg;
                     } finally {
                       setIsPaying(false);
                     }
@@ -329,7 +351,7 @@ export const SubscriptionsPage: React.FC = () => {
                   {isPaying && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>
                     {isPaying
-                      ? 'Verifying Pi Payment...'
+                      ? paymentStatus || 'Verifying Pi Payment...'
                       : `Pay ${approvingPlan.pricePi.toFixed(2)} Pi - Escrow`}
                   </span>
                 </button>
@@ -346,6 +368,8 @@ export const SubscriptionsPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setIsPaying(false);
+                  setPaymentStatus('');
+                  setPayError('');
                   resetPiPaymentLock();
                   localStorage.removeItem('afomi_paymentId');
                   sessionStorage.clear();

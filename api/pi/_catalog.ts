@@ -1,5 +1,5 @@
 export const SERVER_CATALOG_PRICES: Record<string, number> = {
-  // Core Success Formula catalog items
+  // Core Rule 5 catalog items
   test: 1.0,
   certificate: 0.3,
   boost: 0.2,
@@ -44,10 +44,16 @@ export const SERVER_CATALOG_PRICES: Record<string, number> = {
   'task-12': 0.9,
 };
 
+export interface CartCatalogItem {
+  productId: string;
+  quantity: number;
+}
+
 export interface CatalogValidationInput {
   productId?: string;
   itemType?: string;
   baseAmount?: number;
+  items?: CartCatalogItem[];
   amount: number;
 }
 
@@ -56,13 +62,37 @@ export function validateCatalogAmount(input: CatalogValidationInput): {
   expectedAmount?: number;
   error?: string;
 } {
-  const { productId, itemType, baseAmount, amount } = input;
+  const { productId, itemType, baseAmount, items, amount } = input;
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1000) {
     return { ok: false, error: 'Invalid Pi amount (must be > 0 and <= 1000 Pi).' };
   }
 
-  const key = typeof productId === 'string' ? productId.trim().toLowerCase() : '';
+  // Multi-item or single-item cart validation against server catalog
+  if (Array.isArray(items) && items.length > 0) {
+    let expectedTotal = 0;
+    for (const entry of items) {
+      const itemKey = typeof entry?.productId === 'string' ? entry.productId.trim().toLowerCase() : '';
+      const qty = Number(entry?.quantity);
+      if (!itemKey || !(itemKey in SERVER_CATALOG_PRICES)) {
+        return { ok: false, error: `Unknown product in cart: ${itemKey || 'missing'}.` };
+      }
+      if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+        return { ok: false, error: `Invalid quantity for ${itemKey}.` };
+      }
+      expectedTotal += SERVER_CATALOG_PRICES[itemKey] * qty;
+    }
+    expectedTotal = Number(expectedTotal.toFixed(2));
+    if (Math.abs(amount - expectedTotal) > 0.01) {
+      return {
+        ok: false,
+        expectedAmount: expectedTotal,
+        error: `Catalog cart mismatch: expected ${expectedTotal} Pi, got ${amount} Pi.`,
+      };
+    }
+    return { ok: true, expectedAmount: expectedTotal };
+  }
 
+  const key = typeof productId === 'string' ? productId.trim().toLowerCase() : '';
   if (key && key in SERVER_CATALOG_PRICES) {
     const expected = SERVER_CATALOG_PRICES[key];
     if (Math.abs(amount - expected) > 0.001) {
@@ -77,21 +107,22 @@ export function validateCatalogAmount(input: CatalogValidationInput): {
 
   const normalizedType = typeof itemType === 'string' ? itemType.trim().toLowerCase() : '';
   if (key === 'gig' || normalizedType === 'gig') {
-    if (baseAmount !== undefined && Number.isFinite(baseAmount)) {
-      if (baseAmount <= 0 || baseAmount > 1000) {
-        return { ok: false, error: 'Invalid gig baseAmount.' };
-      }
-      const expected = Number((baseAmount * 1.08).toFixed(2));
-      if (Math.abs(amount - expected) > 0.01) {
-        return {
-          ok: false,
-          expectedAmount: expected,
-          error: `Gig + 8% escrow mismatch: expected ${expected} Pi, got ${amount} Pi.`,
-        };
-      }
-      return { ok: true, expectedAmount: expected };
+    if (baseAmount === undefined || !Number.isFinite(baseAmount) || baseAmount <= 0 || baseAmount > 1000) {
+      return { ok: false, error: 'Invalid or missing gig baseAmount.' };
     }
+    const expected = Number((baseAmount * 1.08).toFixed(2));
+    if (Math.abs(amount - expected) > 0.01) {
+      return {
+        ok: false,
+        expectedAmount: expected,
+        error: `Gig + 8% escrow mismatch: expected ${expected} Pi, got ${amount} Pi.`,
+      };
+    }
+    return { ok: true, expectedAmount: expected };
   }
 
-  return { ok: true, expectedAmount: amount };
+  return {
+    ok: false,
+    error: `Unknown product (${key || normalizedType || 'missing'}).`,
+  };
 }

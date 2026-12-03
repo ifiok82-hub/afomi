@@ -17,8 +17,12 @@ import {
 } from 'lucide-react';
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag, PiValue } from '../components/AfomiUI';
-import { loginWithPi as piSdkLogin } from '../lib/piAuth';
-import { clearStalePaymentStorage, payForProduct, resetPiPaymentLock } from '../lib/piPayments';
+import {
+  clearStalePaymentStorage,
+  executePiPayment,
+  type PiPaymentPhase,
+  resetPiPaymentLock,
+} from '../lib/piPayments';
 import { Product, ProductCategory } from '../types/afomi';
 
 const MARKET_CATEGORIES: ProductCategory[] = [
@@ -54,7 +58,6 @@ export const MarketplaceScreen: React.FC<{
     autoReleaseOrder3Days,
     disputeOrder,
     reportListing,
-    showToast,
   } = useAfomi();
 
   const [tab, setTab] = useState<'shop' | 'orders'>('shop');
@@ -70,6 +73,7 @@ export const MarketplaceScreen: React.FC<{
   const [reportTarget, setReportTarget] = useState<Product | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [isPaying, setIsPaying] = useState(false);
+  const [paymentStatus, setPaymentStatus] = useState<PiPaymentPhase | ''>('');
   const [payError, setPayError] = useState('');
 
   const isCartOpen = cartDrawerOpen || localCartOpen;
@@ -106,6 +110,7 @@ export const MarketplaceScreen: React.FC<{
 
   const handleResetPayment = () => {
     setIsPaying(false);
+    setPaymentStatus('');
     setPayError('');
     resetPiPaymentLock();
     localStorage.removeItem('afomi_paymentId');
@@ -118,44 +123,54 @@ export const MarketplaceScreen: React.FC<{
     e.stopPropagation();
     if (isPaying || cartTotalPi <= 0) return;
     setIsPaying(true);
+    setPaymentStatus('Initializing Pi Wallet.');
     setPayError('');
     let alertMessage = '';
     try {
-      localStorage.removeItem('afomi_paymentId');
-      sessionStorage.removeItem('afomi_last_failed_payment');
-      sessionStorage.removeItem('afomi_stale_payment');
       clearStalePaymentStorage();
-
-      const piUser = await piSdkLogin(); // Popup 1: Allow username & payments
-      completePiSignIn({ uid: piUser.uid, username: piUser.username });
 
       const firstProductId = cart.length === 1 ? cart[0].product.id : 'market-cart';
       const memo = `AFOMI Marketplace Escrow (${cart.length} item${cart.length > 1 ? 's' : ''})`;
-      const result = await payForProduct({
-        productId: firstProductId,
-        productTitle: memo,
+      const outcome = await executePiPayment({
         amount: cartTotalPi,
         memo,
         metadata: {
           type: 'market',
           productId: firstProductId,
-          itemCount: cart.length,
+          items: cart.map((item) => ({
+            productId: item.product.id,
+            quantity: item.quantity,
+          })),
           app: 'AFOMI',
         },
-        skipAuth: true,
-        payerUid: piUser.uid,
-      }); // Popup 2: Approve Payment
+        onPhase: (phase) => setPaymentStatus(phase),
+        onAuthenticated: (session) =>
+          completePiSignIn({ uid: session.uid, username: session.username }),
+      });
 
-      recordVerifiedOrders(cart, result, true);
-      alertMessage = 'Payment held in escrow!';
-      closeCart();
-      setTab('orders');
+      if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
+        const msg =
+          outcome.error ||
+          (outcome.expired
+            ? 'Payment expired. Product was NOT unlocked — tap Pay again.'
+            : 'Payment was not completed. Product was NOT unlocked.');
+        setPayError(msg);
+        alertMessage = msg;
+      } else {
+        recordVerifiedOrders(
+          cart,
+          { paymentId: outcome.paymentId, txid: outcome.txid },
+          true
+        );
+        alertMessage = 'Payment successful. Funds held in escrow!';
+        closeCart();
+        setTab('orders');
+      }
     } catch (err: unknown) {
       console.error(err);
       const msg =
-        err instanceof Error && err.message === 'Server approval timed out'
-          ? 'Server approval timed out'
-          : 'Tap Pay again for fresh payment';
+        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+      setPaymentStatus('Payment failed.');
       setPayError(msg);
       alertMessage = msg;
     } finally {
@@ -174,24 +189,16 @@ export const MarketplaceScreen: React.FC<{
     e.stopPropagation();
     if (isPaying) return;
     setIsPaying(true);
+    setPaymentStatus('Initializing Pi Wallet.');
     setPayError('');
     let alertMessage = '';
     try {
-      localStorage.removeItem('afomi_paymentId');
-      sessionStorage.removeItem('afomi_last_failed_payment');
-      sessionStorage.removeItem('afomi_stale_payment');
       clearStalePaymentStorage();
-
-      const piUser = await piSdkLogin(); // Popup 1: Allow username & payments
-      completePiSignIn({ uid: piUser.uid, username: piUser.username });
 
       const price = Number(product.pricePi);
       const memo = `AFOMI Product - ${product.title || product.name}`;
-      const result = await payForProduct({
-        productId: product.id,
-        productTitle: product.title || product.name,
+      const outcome = await executePiPayment({
         amount: price,
-        sellerUid: product.sellerUid || '',
         memo,
         metadata: {
           type: 'product_escrow',
@@ -200,20 +207,34 @@ export const MarketplaceScreen: React.FC<{
           sellerUid: product.sellerUid || '',
           app: 'AFOMI',
         },
-        skipAuth: true,
-        payerUid: piUser.uid,
-      }); // Popup 2: Approve Payment
+        onPhase: (phase) => setPaymentStatus(phase),
+        onAuthenticated: (session) =>
+          completePiSignIn({ uid: session.uid, username: session.username }),
+      });
 
-      recordVerifiedOrders([{ product, quantity: 1 }], result, false);
-      alertMessage = 'Payment held in escrow!';
-      setSelectedProduct(null);
-      setTab('orders');
+      if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
+        const msg =
+          outcome.error ||
+          (outcome.expired
+            ? 'Payment expired. Product was NOT unlocked — tap Pay again.'
+            : 'Payment was not completed. Product was NOT unlocked.');
+        setPayError(msg);
+        alertMessage = msg;
+      } else {
+        recordVerifiedOrders(
+          [{ product, quantity: 1 }],
+          { paymentId: outcome.paymentId, txid: outcome.txid },
+          false
+        );
+        alertMessage = 'Payment successful. Funds held in escrow!';
+        setSelectedProduct(null);
+        setTab('orders');
+      }
     } catch (err: unknown) {
       console.error(err);
       const msg =
-        err instanceof Error && err.message === 'Server approval timed out'
-          ? 'Server approval timed out'
-          : 'Tap Pay again for fresh payment';
+        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+      setPaymentStatus('Payment failed.');
       setPayError(msg);
       alertMessage = msg;
     } finally {
@@ -554,8 +575,10 @@ export const MarketplaceScreen: React.FC<{
               )}
 
               <div className="space-y-2.5">
-                {payError && (
-                  <p className="text-xs font-medium text-[#645E72]">{payError}</p>
+                {(paymentStatus || payError) && (
+                  <p className="text-xs font-medium text-[#645E72]">
+                    {isPaying ? paymentStatus : payError || paymentStatus}
+                  </p>
                 )}
                 <div className="flex flex-col sm:flex-row gap-3">
                   <button
@@ -567,7 +590,7 @@ export const MarketplaceScreen: React.FC<{
                     {isPaying ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                        <span>Verifying Pi Payment...</span>
+                        <span>{paymentStatus || 'Verifying Pi Payment...'}</span>
                       </>
                     ) : (
                       <>
@@ -697,8 +720,10 @@ export const MarketplaceScreen: React.FC<{
                     {piAuthLoading ? 'Connecting Pi Testnet...' : 'Login with Pi'}
                   </button>
                 )}
-                {payError && (
-                  <p className="text-xs font-medium text-[#645E72]">{payError}</p>
+                {(paymentStatus || payError) && (
+                  <p className="text-xs font-medium text-[#645E72]">
+                    {isPaying ? paymentStatus : payError || paymentStatus}
+                  </p>
                 )}
                 <button
                   type="button"
@@ -709,7 +734,7 @@ export const MarketplaceScreen: React.FC<{
                   {isPaying ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                      <span>Verifying Pi Payment...</span>
+                      <span>{paymentStatus || 'Verifying Pi Payment...'}</span>
                     </>
                   ) : (
                     <>

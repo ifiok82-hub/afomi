@@ -16,8 +16,12 @@ import {
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag } from '../components/AfomiUI';
 import { GENERATED_IMAGES } from '../data/seedData';
-import { loginWithPi as piSdkLogin } from '../lib/piAuth';
-import { clearStalePaymentStorage, payForTask, resetPiPaymentLock } from '../lib/piPayments';
+import {
+  clearStalePaymentStorage,
+  executePiPayment,
+  type PiPaymentPhase,
+  resetPiPaymentLock,
+} from '../lib/piPayments';
 import { validatePiAmount, validateRequired, validateWorkersCount } from '../lib/validation';
 import { Task, TaskCategory } from '../types/afomi';
 
@@ -60,11 +64,13 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
   const [reportReason, setReportReason] = useState('');
   const [isPaying, setIsPaying] = useState(false);
   const [payingTaskId, setPayingTaskId] = useState<string | null>(null);
+  const [paymentStatus, setPaymentStatus] = useState<PiPaymentPhase | ''>('');
   const [payError, setPayError] = useState('');
 
   const handleResetPayment = () => {
     setIsPaying(false);
     setPayingTaskId(null);
+    setPaymentStatus('');
     setPayError('');
     resetPiPaymentLock();
     localStorage.removeItem('afomi_paymentId');
@@ -82,22 +88,14 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
     const pricePi = Number(task.pricePi ?? task.payPerWorker);
     setIsPaying(true);
     setPayingTaskId(task.id);
+    setPaymentStatus('Initializing Pi Wallet.');
     setPayError('');
     let alertMessage = '';
     try {
-      localStorage.removeItem('afomi_paymentId');
-      sessionStorage.removeItem('afomi_last_failed_payment');
-      sessionStorage.removeItem('afomi_stale_payment');
       clearStalePaymentStorage();
 
-      const piUser = await piSdkLogin(); // Popup 1: Allow username & payments
-      completePiSignIn({ uid: piUser.uid, username: piUser.username });
-
-      await payForTask({
-        taskId: task.id,
-        taskTitle: task.title,
+      const outcome = await executePiPayment({
         amount: pricePi,
-        workerUid: task.workerUid || '',
         memo: `AFOMI Task - ${task.title}`,
         metadata: {
           type: 'task_escrow',
@@ -106,19 +104,29 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
           workerUid: task.workerUid || '',
           app: 'AFOMI',
         },
-        skipAuth: true,
-        payerUid: piUser.uid,
-      }); // Popup 2: Approve Payment
+        onPhase: (phase) => setPaymentStatus(phase),
+        onAuthenticated: (session) =>
+          completePiSignIn({ uid: session.uid, username: session.username }),
+      });
 
-      const successMsg = 'Payment held in escrow!';
-      showToast(successMsg, 'success');
-      alertMessage = successMsg;
+      if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
+        const msg =
+          outcome.error ||
+          (outcome.expired
+            ? 'Payment expired. Task escrow was NOT funded — tap Pay again.'
+            : 'Payment was not completed. Tap Pay again.');
+        setPayError(msg);
+        alertMessage = msg;
+      } else {
+        const successMsg = 'Payment successful. Funds held in escrow!';
+        showToast(successMsg, 'success');
+        alertMessage = successMsg;
+      }
     } catch (err: unknown) {
       console.error(err);
       const msg =
-        err instanceof Error && err.message === 'Server approval timed out'
-          ? 'Server approval timed out'
-          : 'Tap Pay again for fresh payment';
+        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+      setPaymentStatus('Payment failed.');
       setPayError(msg);
       alertMessage = msg;
     } finally {
@@ -349,7 +357,7 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                         className="min-h-[42px] px-3 py-2 rounded-xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] text-xs font-bold whitespace-nowrap cursor-pointer"
                       >
                         {isPaying && payingTaskId === task.id
-                          ? 'Verifying Pi Payment...'
+                          ? paymentStatus || 'Verifying Pi Payment...'
                           : `Pay ${Number(task.pricePi ?? task.payPerWorker).toFixed(2)} Pi - Escrow`}
                       </button>
                       <button
@@ -523,8 +531,10 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
               )}
 
               <div className="space-y-2">
-                {payError && (
-                  <p className="text-xs font-medium text-[#645E72]">{payError}</p>
+                {(paymentStatus || payError) && (
+                  <p className="text-xs font-medium text-[#645E72]">
+                    {isPaying ? paymentStatus : payError || paymentStatus}
+                  </p>
                 )}
                 <button
                   type="button"
@@ -539,7 +549,7 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                   )}
                   <span>
                     {isPaying && payingTaskId === selectedTask.id
-                      ? 'Verifying Pi Payment...'
+                      ? paymentStatus || 'Verifying Pi Payment...'
                       : `Pay ${Number(selectedTask.pricePi ?? selectedTask.payPerWorker).toFixed(2)} Pi - Escrow`}
                   </span>
                 </button>
@@ -697,6 +707,7 @@ export const PostTaskPage: React.FC = () => {
   const [estimatedTime, setEstimatedTime] = useState('15 mins');
   const [errorMsg, setErrorMsg] = useState('');
   const [isPaying, setIsPaying] = useState(false);
+  const [paymentStatus, setPaymentStatus] = useState<PiPaymentPhase | ''>('');
 
   const workersBudget = Number((Math.max(0, payPerWorker) * Math.max(1, totalWorkers)).toFixed(2));
   const afomiFee = Number((workersBudget * feeRate).toFixed(2));
@@ -722,25 +733,18 @@ export const PostTaskPage: React.FC = () => {
     e.stopPropagation();
     if (isPaying) return;
     setIsPaying(true);
+    setPaymentStatus('Initializing Pi Wallet.');
     setErrorMsg('');
     let alertMessage = '';
     try {
-      localStorage.removeItem('afomi_paymentId');
-      sessionStorage.removeItem('afomi_last_failed_payment');
-      sessionStorage.removeItem('afomi_stale_payment');
       clearStalePaymentStorage();
-
-      const piUser = await piSdkLogin(); // Popup 1: Allow username & payments
-      completePiSignIn({ uid: piUser.uid, username: piUser.username });
 
       const cleanTitle = title.trim();
       const instructions = instructionsText
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
-      const result = await payForTask({
-        taskId: 'gig',
-        taskTitle: cleanTitle,
+      const outcome = await executePiPayment({
         amount: totalPay,
         memo: `AFOMI Task Escrow: ${cleanTitle}`,
         metadata: {
@@ -750,32 +754,42 @@ export const PostTaskPage: React.FC = () => {
           workers: totalWorkers,
           app: 'AFOMI',
         },
-        skipAuth: true,
-        payerUid: piUser.uid,
-      }); // Popup 2: Approve Payment
+        onPhase: (phase) => setPaymentStatus(phase),
+        onAuthenticated: (session) =>
+          completePiSignIn({ uid: session.uid, username: session.username }),
+      });
 
-      recordVerifiedTask(
-        {
-          title: cleanTitle,
-          category,
-          payPerWorker,
-          totalWorkers,
-          instructions,
-          exampleOutput,
-          deadline,
-          difficulty,
-          estimatedTime,
-        },
-        result
-      );
-      alertMessage = 'Payment held in escrow!';
-      setStep('success');
+      if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
+        alertMessage =
+          outcome.error ||
+          (outcome.expired
+            ? 'Payment expired. Task was NOT posted — tap Pay again.'
+            : 'Payment was not completed. Tap Pay again.');
+        setErrorMsg(alertMessage);
+      } else {
+        recordVerifiedTask(
+          {
+            title: cleanTitle,
+            category,
+            payPerWorker,
+            totalWorkers,
+            instructions,
+            exampleOutput,
+            deadline,
+            difficulty,
+            estimatedTime,
+          },
+          { paymentId: outcome.paymentId, txid: outcome.txid }
+        );
+        alertMessage = 'Payment successful. Funds held in escrow!';
+        setStep('success');
+      }
     } catch (err) {
       console.error(err);
+      setPaymentStatus('Payment failed.');
       alertMessage =
-        err instanceof Error && err.message === 'Server approval timed out'
-          ? 'Server approval timed out'
-          : 'Tap Pay again for fresh payment';
+        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+      setErrorMsg(alertMessage);
     } finally {
       setIsPaying(false);
     }
@@ -968,7 +982,7 @@ export const PostTaskPage: React.FC = () => {
             <div className="text-xs text-[#645E72] space-y-1 pt-2 border-t border-[#E7E3EE]">
               <div>Task: {title}</div>
               <div>Spots Open Immediately: {totalWorkers}/{totalWorkers}</div>
-              <div>Flow: Pi.createPayment → /.netlify/functions/pi-approve → /.netlify/functions/pi-complete</div>
+              <div>Flow: Pi.createPayment → /api/pi/approve → /api/pi/complete</div>
             </div>
           </div>
 
@@ -994,6 +1008,11 @@ export const PostTaskPage: React.FC = () => {
           )}
 
           <div className="space-y-2.5">
+            {(paymentStatus || errorMsg) && (
+              <p className="text-xs font-medium text-[#645E72]">
+                {isPaying ? paymentStatus : errorMsg || paymentStatus}
+              </p>
+            )}
             <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
@@ -1004,7 +1023,7 @@ export const PostTaskPage: React.FC = () => {
                 {isPaying ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                    <span>Verifying Pi Payment...</span>
+                    <span>{paymentStatus || 'Verifying Pi Payment...'}</span>
                   </>
                 ) : (
                   <>
@@ -1026,6 +1045,7 @@ export const PostTaskPage: React.FC = () => {
               type="button"
               onClick={() => {
                 setIsPaying(false);
+                setPaymentStatus('');
                 resetPiPaymentLock();
                 localStorage.removeItem('afomi_paymentId');
                 sessionStorage.clear();

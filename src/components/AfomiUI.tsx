@@ -19,8 +19,11 @@ import {
 } from 'lucide-react';
 import { useAfomi } from '../context/AfomiContext';
 import { AFOMI_LOGO_URL } from '../data/seedData';
-import { loginWithPi as piSdkLogin } from '../lib/piAuth';
-import { clearStalePaymentStorage, payForProduct } from '../lib/piPayments';
+import {
+  clearStalePaymentStorage,
+  executePiPayment,
+  type PiPaymentPhase,
+} from '../lib/piPayments';
 import { AppRoute, EscrowStatus } from '../types/afomi';
 import { AdminPinModal } from './AdminPinModal';
 
@@ -257,23 +260,19 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
   const unreadCount = notifications.filter((n) => !n.read).length;
   const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
   const [testingPi, setTestingPi] = useState(false);
+  const [testPhase, setTestPhase] = useState<PiPaymentPhase | ''>('');
 
   const handleFooterTestPayment = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
     if (testingPi) return;
     setTestingPi(true);
+    setTestPhase('Initializing Pi Wallet.');
     let alertMessage = '';
     try {
-      localStorage.removeItem('afomi_paymentId');
-      sessionStorage.removeItem('afomi_last_failed_payment');
-      sessionStorage.removeItem('afomi_stale_payment');
       clearStalePaymentStorage();
 
-      const piUser = await piSdkLogin();
-      await payForProduct({
-        productId: 'test',
-        productTitle: 'Test 1.0 Pi Payment',
+      const outcome = await executePiPayment({
         amount: 1.0,
         memo: 'AFOMI Test Payment (1.0 Pi)',
         metadata: {
@@ -282,16 +281,22 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
           itemId: 'test',
           app: 'AFOMI',
         },
-        skipAuth: true,
-        payerUid: piUser.uid,
+        onPhase: (phase) => setTestPhase(phase),
       });
-      alertMessage = 'Payment held in escrow!';
+      if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
+        alertMessage =
+          outcome.error ||
+          (outcome.expired
+            ? 'Payment expired. Tap Test 1.0 Pi Payment again.'
+            : 'Payment was not completed. Tap again.');
+      } else {
+        alertMessage = 'Payment successful. 1.0 Pi Testnet transaction completed!';
+      }
     } catch (err) {
       console.error(err);
+      setTestPhase('Payment failed.');
       alertMessage =
-        err instanceof Error && err.message === 'Server approval timed out'
-          ? 'Server approval timed out'
-          : 'Tap Pay again for fresh payment';
+        err instanceof Error ? err.message : 'Payment was not completed. Tap again.';
     } finally {
       setTestingPi(false);
     }
@@ -532,7 +537,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] font-bold cursor-pointer"
           >
             {testingPi && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>{testingPi ? 'Testing Pi...' : 'Test 1.0 Pi Payment'}</span>
+            <span>{testingPi ? testPhase || 'Testing Pi...' : 'Test 1.0 Pi Payment'}</span>
           </button>
           {isInstallable && !isInstalled && (
             <button
