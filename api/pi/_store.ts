@@ -40,12 +40,31 @@ const DATA_DIR = process.env.VERCEL
   : path.resolve(process.cwd(), 'data');
 const DB_FILE = path.resolve(DATA_DIR, 'afomi_server_db.json');
 
-export function getServerPiApiKey(): string {
-  const raw = (process.env.PI_NETWORK_API_KEY || process.env.PI_API_KEY || '').trim();
+export function getServerPiKeyInfo(): {
+  apiKey: string;
+  keySource: 'PI_NETWORK_API_KEY' | 'PI_API_KEY' | null;
+} {
+  const networkRaw = (process.env.PI_NETWORK_API_KEY || '').trim();
+  const legacyRaw = (process.env.PI_API_KEY || '').trim();
+  const raw = networkRaw || legacyRaw;
   if (!raw || raw.toLowerCase() === 'demo') {
-    return '';
+    return { apiKey: '', keySource: null };
   }
-  return raw;
+  const apiKey = raw
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^Key\s+/i, '')
+    .trim();
+  if (!apiKey) {
+    return { apiKey: '', keySource: null };
+  }
+  return {
+    apiKey,
+    keySource: networkRaw ? 'PI_NETWORK_API_KEY' : 'PI_API_KEY',
+  };
+}
+
+export function getServerPiApiKey(): string {
+  return getServerPiKeyInfo().apiKey;
 }
 
 function hashPin(pin: string, salt: string): string {

@@ -1,7 +1,7 @@
 import { validateCatalogAmount } from './_catalog.js';
 
 const PI_API_BASE = 'https://api.minepi.com/v2/payments';
-const COMPLETE_TIMEOUT_MS = 7000;
+const COMPLETE_TIMEOUT_MS = 7500;
 
 function jsonResponse(statusCode, body) {
   return {
@@ -11,6 +11,19 @@ function jsonResponse(statusCode, body) {
   };
 }
 
+function resolveServerPiKey() {
+  const networkRaw = (process.env.PI_NETWORK_API_KEY || '').trim();
+  const legacyRaw = (process.env.PI_API_KEY || '').trim();
+  const raw = networkRaw || legacyRaw;
+  if (!raw) return { apiKey: '', keySource: null };
+  const apiKey = raw
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^Key\s+/i, '')
+    .trim();
+  const keySource = networkRaw ? 'PI_NETWORK_API_KEY' : 'PI_API_KEY';
+  return { apiKey, keySource };
+}
+
 function derivePiStatus(payment, httpStatus) {
   if (payment && typeof payment === 'object' && payment.status && typeof payment.status === 'object') {
     if (payment.status.cancelled) return 'cancelled';
@@ -18,12 +31,16 @@ function derivePiStatus(payment, httpStatus) {
     if (payment.status.transaction_verified) return 'transaction_verified';
     if (payment.status.developer_approved) return 'developer_approved';
   }
+  if (httpStatus === 404) return 'not_found';
   return String(httpStatus);
 }
 
-function safeDetails(payment, rawText) {
+function safeDetails(payment, rawText, piHttpStatus, keySource) {
   if (payment && typeof payment === 'object') {
     return {
+      piHttpStatus,
+      keySource: keySource || null,
+      piError: payment.error || payment.error_code || payment.message || null,
       identifier: payment.identifier || null,
       amount: typeof payment.amount === 'number' ? payment.amount : null,
       network: payment.network || null,
@@ -31,7 +48,11 @@ function safeDetails(payment, rawText) {
       txid: payment.transaction?.txid || null,
     };
   }
-  return rawText ? String(rawText).slice(0, 200) : null;
+  return {
+    piHttpStatus,
+    keySource: keySource || null,
+    rawSnippet: rawText ? String(rawText).slice(0, 200) : null,
+  };
 }
 
 export const handler = async (event) => {
@@ -81,13 +102,13 @@ export const handler = async (event) => {
       });
     }
 
-    const apiKey = (process.env.PI_NETWORK_API_KEY || process.env.PI_API_KEY || '').trim();
+    const { apiKey, keySource } = resolveServerPiKey();
     if (!apiKey) {
       return jsonResponse(500, {
         ok: false,
         piStatus: 'server_misconfigured',
-        error: 'Server PI_NETWORK_API_KEY not configured.',
-        details: null,
+        error: 'Server PI_NETWORK_API_KEY / PI_API_KEY not configured.',
+        details: { keySource: null },
       });
     }
 
@@ -111,7 +132,7 @@ export const handler = async (event) => {
           ok: false,
           piStatus: 'timeout',
           error: 'Pi API completion timed out.',
-          details: null,
+          details: { keySource },
         });
       }
       throw e;
@@ -127,17 +148,23 @@ export const handler = async (event) => {
       payment = null;
     }
 
+    const piStatus = derivePiStatus(payment, completeRes.status);
+
     if (!completeRes.ok) {
+      const piErr =
+        payment && typeof payment === 'object'
+          ? payment.error || payment.error_code || payment.message || null
+          : null;
       const errorMsg =
         completeRes.status === 404
-          ? 'payment_not_found_stale'
-          : `Pi Platform payment completion failed (${completeRes.status}).`;
-      console.error('pi-complete POST failed', paymentId, completeRes.status);
-      return jsonResponse(completeRes.status === 404 ? 400 : completeRes.status, {
+          ? `Pi API returned 404 (${piErr || 'payment_not_found'}) during completion for ${paymentId}.`
+          : `Pi Platform payment completion failed (${completeRes.status}${piErr ? `: ${piErr}` : ''}).`;
+      console.error('pi-complete POST failed', paymentId, completeRes.status, piErr || '');
+      return jsonResponse(completeRes.status, {
         ok: false,
-        piStatus: completeRes.status === 404 ? 'not_found' : String(completeRes.status),
+        piStatus,
         error: errorMsg,
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, completeRes.status, keySource),
       });
     }
 
@@ -146,7 +173,7 @@ export const handler = async (event) => {
         ok: false,
         piStatus: 'invalid_pi_response',
         error: 'Empty or invalid response from Pi API.',
-        details: null,
+        details: safeDetails(payment, rawText, completeRes.status, keySource),
       });
     }
 
@@ -155,17 +182,16 @@ export const handler = async (event) => {
         ok: false,
         piStatus: 'mainnet_blocked',
         error: 'Mainnet payments are disabled. Pi Testnet only.',
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, completeRes.status, keySource),
       });
     }
 
-    const piStatus = derivePiStatus(payment, completeRes.status);
     if (payment.status?.cancelled || !payment.status?.developer_completed) {
       return jsonResponse(400, {
         ok: false,
         piStatus,
         error: 'Pi Platform did not confirm payment completion.',
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, completeRes.status, keySource),
       });
     }
 
@@ -182,7 +208,7 @@ export const handler = async (event) => {
         ok: false,
         piStatus: 'ownership_mismatch',
         error: 'Payment ownership mismatch.',
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, completeRes.status, keySource),
       });
     }
 
@@ -228,7 +254,7 @@ export const handler = async (event) => {
         ok: false,
         piStatus: 'catalog_validation_failed',
         error: catalogCheck.error || 'Server catalog price validation failed.',
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, completeRes.status, keySource),
       });
     }
 
@@ -242,7 +268,7 @@ export const handler = async (event) => {
       txid,
       piStatus,
       error: null,
-      details: safeDetails(payment, rawText),
+      details: safeDetails(payment, rawText, completeRes.status, keySource),
       escrow: 'held',
       workerShare,
       commission,

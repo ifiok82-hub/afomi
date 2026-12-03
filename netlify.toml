@@ -9,6 +9,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/health"
+  to = "/.netlify/functions/health"
+  status = 200
+
+[[redirects]]
   from = "/api/pi/approve"
   to = "/.netlify/functions/pi-approve"
   status = 200

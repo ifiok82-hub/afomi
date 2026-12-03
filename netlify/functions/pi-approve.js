@@ -1,7 +1,7 @@
 import { validateCatalogAmount } from './_catalog.js';
 
 const PI_API_BASE = 'https://api.minepi.com/v2/payments';
-const APPROVE_TIMEOUT_MS = 3800;
+const APPROVE_TIMEOUT_MS = 7000;
 
 function jsonResponse(statusCode, body) {
   return {
@@ -11,6 +11,19 @@ function jsonResponse(statusCode, body) {
   };
 }
 
+function resolveServerPiKey() {
+  const networkRaw = (process.env.PI_NETWORK_API_KEY || '').trim();
+  const legacyRaw = (process.env.PI_API_KEY || '').trim();
+  const raw = networkRaw || legacyRaw;
+  if (!raw) return { apiKey: '', keySource: null };
+  const apiKey = raw
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^Key\s+/i, '')
+    .trim();
+  const keySource = networkRaw ? 'PI_NETWORK_API_KEY' : 'PI_API_KEY';
+  return { apiKey, keySource };
+}
+
 function derivePiStatus(payment, httpStatus) {
   if (payment && typeof payment === 'object' && payment.status && typeof payment.status === 'object') {
     if (payment.status.cancelled) return 'cancelled';
@@ -18,19 +31,51 @@ function derivePiStatus(payment, httpStatus) {
     if (payment.status.transaction_verified) return 'transaction_verified';
     if (payment.status.developer_approved) return 'developer_approved';
   }
+  if (httpStatus === 404) return 'not_found';
   return String(httpStatus);
 }
 
-function safeDetails(payment, rawText) {
+function safeDetails(payment, rawText, piHttpStatus, keySource) {
   if (payment && typeof payment === 'object') {
     return {
+      piHttpStatus,
+      keySource: keySource || null,
+      piError: payment.error || payment.error_code || payment.message || null,
       identifier: payment.identifier || null,
       amount: typeof payment.amount === 'number' ? payment.amount : null,
       network: payment.network || null,
       status: payment.status || null,
     };
   }
-  return rawText ? String(rawText).slice(0, 200) : null;
+  return {
+    piHttpStatus,
+    keySource: keySource || null,
+    rawSnippet: rawText ? String(rawText).slice(0, 200) : null,
+  };
+}
+
+async function callPiApproveApi(url, method, apiKey, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Key ${apiKey}`,
+      },
+      signal: controller.signal,
+    });
+    const rawText = await res.text().catch(() => '');
+    let payment = null;
+    try {
+      payment = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      payment = null;
+    }
+    return { res, rawText, payment };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const handler = async (event) => {
@@ -71,33 +116,29 @@ export const handler = async (event) => {
       });
     }
 
-    const apiKey = (process.env.PI_NETWORK_API_KEY || process.env.PI_API_KEY || '').trim();
+    const { apiKey, keySource } = resolveServerPiKey();
     if (!apiKey) {
       return jsonResponse(500, {
         ok: false,
         piStatus: 'server_misconfigured',
-        error: 'Server PI_NETWORK_API_KEY not configured.',
-        details: null,
+        error: 'Server PI_NETWORK_API_KEY / PI_API_KEY not configured.',
+        details: { keySource: null },
       });
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), APPROVE_TIMEOUT_MS);
-    let piRes;
+    const url = checkOnly
+      ? `${PI_API_BASE}/${encodeURIComponent(paymentId)}`
+      : `${PI_API_BASE}/${encodeURIComponent(paymentId)}/approve`;
+    const method = checkOnly ? 'GET' : 'POST';
+
+    let result;
     try {
-      // Direct POST /approve (zero pre-GET). GET is only used post-timeout when checkOnly === true.
-      const url = checkOnly
-        ? `${PI_API_BASE}/${encodeURIComponent(paymentId)}`
-        : `${PI_API_BASE}/${encodeURIComponent(paymentId)}/approve`;
-      piRes = await fetch(url, {
-        method: checkOnly ? 'GET' : 'POST',
-        headers: {
-          Authorization: `Key ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        ...(checkOnly ? {} : { body: JSON.stringify({}) }),
-        signal: controller.signal,
-      });
+      result = await callPiApproveApi(url, method, apiKey, APPROVE_TIMEOUT_MS);
+      // Single brief retry if Pi returns 404 immediately after createPayment due to propagation lag
+      if (!checkOnly && result.res.status === 404) {
+        await new Promise((r) => setTimeout(r, 250));
+        result = await callPiApproveApi(url, method, apiKey, APPROVE_TIMEOUT_MS);
+      }
     } catch (e) {
       if (e && e.name === 'AbortError') {
         console.error('pi-approve timeout', paymentId);
@@ -105,37 +146,32 @@ export const handler = async (event) => {
           ok: false,
           piStatus: 'timeout',
           error: 'Pi API approval timed out.',
-          details: null,
+          details: { keySource },
         });
       }
       throw e;
-    } finally {
-      clearTimeout(timer);
     }
 
-    const rawText = await piRes.text().catch(() => '');
-    let payment = null;
-    try {
-      payment = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      payment = null;
-    }
+    const { res: piRes, rawText, payment } = result;
+    const piStatus = derivePiStatus(payment, piRes.status);
 
     if (!piRes.ok) {
+      const piErr =
+        payment && typeof payment === 'object'
+          ? payment.error || payment.error_code || payment.message || null
+          : null;
       const errorMsg =
         piRes.status === 404
-          ? 'payment_not_found_stale'
-          : `Pi Platform payment approval failed (${piRes.status}).`;
-      console.error('pi-approve failed', paymentId, piRes.status);
-      return jsonResponse(piRes.status === 404 ? 400 : piRes.status, {
+          ? `Pi API returned 404 (${piErr || 'payment_not_found'}) for paymentId ${paymentId}. Ensure Netlify ${keySource} matches this AFOMI app in Pi Developer Portal.`
+          : `Pi Platform payment approval failed (${piRes.status}${piErr ? `: ${piErr}` : ''}).`;
+      console.error('pi-approve failed', paymentId, piRes.status, piErr || '');
+      return jsonResponse(piRes.status, {
         ok: false,
-        piStatus: piRes.status === 404 ? 'not_found' : String(piRes.status),
+        piStatus,
         error: errorMsg,
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, piRes.status, keySource),
       });
     }
-
-    const piStatus = derivePiStatus(payment, piRes.status);
 
     if (checkOnly) {
       return jsonResponse(200, {
@@ -143,17 +179,16 @@ export const handler = async (event) => {
         paymentId,
         piStatus,
         error: payment?.status?.cancelled ? 'Payment expired or cancelled.' : null,
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, piRes.status, keySource),
       });
     }
 
-    // Validate Mainnet block, ownership, and authoritative server catalog price post-approve
     if (!payment || typeof payment !== 'object') {
       return jsonResponse(502, {
         ok: false,
         piStatus: 'invalid_pi_response',
         error: 'Empty or invalid response from Pi API.',
-        details: null,
+        details: safeDetails(payment, rawText, piRes.status, keySource),
       });
     }
 
@@ -162,7 +197,7 @@ export const handler = async (event) => {
         ok: false,
         piStatus: 'mainnet_blocked',
         error: 'Mainnet payments are disabled. Pi Testnet only.',
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, piRes.status, keySource),
       });
     }
 
@@ -179,7 +214,7 @@ export const handler = async (event) => {
         ok: false,
         piStatus: 'ownership_mismatch',
         error: 'Payment ownership mismatch.',
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, piRes.status, keySource),
       });
     }
 
@@ -226,7 +261,7 @@ export const handler = async (event) => {
         ok: false,
         piStatus: 'catalog_validation_failed',
         error: catalogCheck.error || 'Server catalog price validation failed.',
-        details: safeDetails(payment, rawText),
+        details: safeDetails(payment, rawText, piRes.status, keySource),
       });
     }
 
@@ -236,7 +271,7 @@ export const handler = async (event) => {
       paymentId,
       piStatus,
       error: null,
-      details: safeDetails(payment, rawText),
+      details: safeDetails(payment, rawText, piRes.status, keySource),
     });
   } catch (e) {
     console.error('pi-approve error:', e && e.message ? e.message : e);

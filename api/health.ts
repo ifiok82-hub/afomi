@@ -1,12 +1,14 @@
 import type { Request, Response } from 'express';
-import { getServerPiApiKey } from './pi/_store.ts';
+import { getServerPiKeyInfo } from './pi/_store.ts';
 
 export default function handler(_req: Request, res: Response) {
+  const { keySource } = getServerPiKeyInfo();
   res.json({
     ok: true,
     app: 'AFOMI',
     network: 'testnet',
-    sandbox: true,
-    piApiConfigured: Boolean(getServerPiApiKey()),
+    sandbox: false,
+    piApiConfigured: Boolean(keySource),
+    keySource,
   });
 }

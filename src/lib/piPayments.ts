@@ -40,12 +40,19 @@ export { isPiBrowserEnvironment };
 const APPROVE_TIMEOUT_MS = 4200;
 const COMPLETE_TIMEOUT_MS = 8000;
 const CREATE_PAYMENT_TIMEOUT_MS = 120000;
-const STATUS_CHECK_TIMEOUT_MS = 3500;
+const STATUS_CHECK_TIMEOUT_MS = 4000;
+const UNCERTAIN_TX_TTL_MS = 120000;
 
 const approvedPaymentIds = new Set<string>();
 const inFlightApprovals = new Map<string, Promise<void>>();
 const completedPaymentIds = new Set<string>();
 const inFlightCompletions = new Map<string, Promise<void>>();
+
+let lastUncertainTransaction: {
+  paymentId: string;
+  txid?: string;
+  timestamp: number;
+} | null = null;
 
 export function resetPiPaymentLock(): void {
   if (typeof window !== 'undefined') {
@@ -53,6 +60,7 @@ export function resetPiPaymentLock(): void {
   }
   inFlightApprovals.clear();
   inFlightCompletions.clear();
+  lastUncertainTransaction = null;
 }
 
 export function clearStalePaymentStorage(): void {
@@ -104,6 +112,7 @@ async function checkServerPaymentState(paymentId: string): Promise<{
   checked: boolean;
   piStatus?: string;
   approved?: boolean;
+  completed?: boolean;
   expired?: boolean;
 }> {
   try {
@@ -121,12 +130,74 @@ async function checkServerPaymentState(paymentId: string): Promise<{
     return {
       checked: true,
       piStatus,
-      approved: Boolean(ok && piStatus === 'developer_approved'),
+      completed: piStatus === 'developer_completed',
+      approved: Boolean(ok && (piStatus === 'developer_approved' || piStatus === 'transaction_verified')),
       expired: piStatus === 'cancelled' || piStatus === 'not_found',
     };
   } catch {
     return { checked: false };
   }
+}
+
+async function reconcileUncertainTransaction(): Promise<{
+  blockedByActivePayment: boolean;
+  message?: string;
+}> {
+  if (!lastUncertainTransaction) {
+    return { blockedByActivePayment: false };
+  }
+  const { paymentId, txid, timestamp } = lastUncertainTransaction;
+  if (Date.now() - timestamp > UNCERTAIN_TX_TTL_MS) {
+    lastUncertainTransaction = null;
+    return { blockedByActivePayment: false };
+  }
+
+  const state = await checkServerPaymentState(paymentId);
+  if (!state.checked) {
+    return {
+      blockedByActivePayment: true,
+      message: 'Previous transaction status is still uncertain over the network. Please wait a moment and tap Pay again.',
+    };
+  }
+
+  if (state.expired) {
+    lastUncertainTransaction = null;
+    return { blockedByActivePayment: false };
+  }
+
+  if (state.completed) {
+    lastUncertainTransaction = null;
+    return {
+      blockedByActivePayment: true,
+      message: `Previous payment (${paymentId}) already completed on Pi Network. Refresh or check your orders before charging again.`,
+    };
+  }
+
+  if (txid && state.piStatus === 'transaction_verified') {
+    try {
+      await completePaymentOnce(paymentId, txid);
+      lastUncertainTransaction = null;
+      return {
+        blockedByActivePayment: true,
+        message: `Previous payment (${paymentId}) was verified and completed on retry.`,
+      };
+    } catch {
+      return {
+        blockedByActivePayment: true,
+        message: `Previous payment (${paymentId}) is still awaiting completion confirmation.`,
+      };
+    }
+  }
+
+  if (state.approved) {
+    return {
+      blockedByActivePayment: true,
+      message: `A payment (${paymentId}) is currently approved and awaiting Pi Wallet completion. Finish or cancel it in Pi Wallet first.`,
+    };
+  }
+
+  lastUncertainTransaction = null;
+  return { blockedByActivePayment: false };
 }
 
 async function approvePaymentOnce(paymentId: string): Promise<void> {
@@ -152,30 +223,49 @@ async function approvePaymentOnce(paymentId: string): Promise<void> {
       );
       if (!ok || data.ok === false) {
         const rawErr = typeof data.error === 'string' ? data.error : '';
-        if (rawErr === 'payment_not_found_stale') {
+        const piStatus = typeof data.piStatus === 'string' ? data.piStatus : '';
+        if (piStatus === 'cancelled') {
           clearStalePaymentStorage();
-          throw new Error('Payment expired. Tap Pay again for a fresh payment.');
+          throw new Error('Payment expired or cancelled. Tap Pay again for a fresh payment.');
+        }
+        if (rawErr === 'payment_not_found_stale' || piStatus === 'not_found' || status === 404) {
+          clearStalePaymentStorage();
+          throw new Error(
+            rawErr && rawErr !== 'payment_not_found_stale'
+              ? rawErr
+              : `Pi API returned 404 for payment ${paymentId}. Verify Netlify PI_NETWORK_API_KEY matches this AFOMI app.`
+          );
         }
         throw new Error(rawErr || `Developer approval failed (${status}).`);
       }
       approvedPaymentIds.add(paymentId);
+      if (lastUncertainTransaction?.paymentId === paymentId) {
+        lastUncertainTransaction = null;
+      }
     } catch (err) {
       if (
         err instanceof Error &&
         (err.message === 'Server approval timed out' || err.message.includes('timed out'))
       ) {
-        const state = await checkServerPaymentState(paymentId);
+        lastUncertainTransaction = { paymentId, timestamp: Date.now() };
+        let state = await checkServerPaymentState(paymentId);
+        if (state.checked && !state.approved && !state.expired) {
+          await new Promise((r) => setTimeout(r, 800));
+          state = await checkServerPaymentState(paymentId);
+        }
         if (state.checked && state.approved) {
           approvedPaymentIds.add(paymentId);
+          lastUncertainTransaction = null;
           return;
         }
         if (state.checked && state.expired) {
+          lastUncertainTransaction = null;
           throw new Error(
             'Payment expired before approval completed. Tap Pay again for a fresh payment.'
           );
         }
         throw new Error(
-          'Approval timed out before confirmation. Tap Pay again for a fresh payment.'
+          'Approval timed out awaiting server confirmation. Tap Pay again to reconcile and retry.'
         );
       }
       throw err;
@@ -203,21 +293,34 @@ async function completePaymentOnce(paymentId: string, txid: string): Promise<voi
   }
 
   const completionPromise = (async () => {
-    const res = await fetchJsonWithTimeout(
-      '/api/pi/complete',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paymentId, txid }),
-      },
-      COMPLETE_TIMEOUT_MS,
-      'Server completion timed out'
-    );
-    if (!res.ok || res.data.ok === false) {
-      const rawErr = typeof res.data.error === 'string' ? res.data.error : '';
-      throw new Error(rawErr || `Server completion failed (${res.status}).`);
+    try {
+      const res = await fetchJsonWithTimeout(
+        '/api/pi/complete',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paymentId, txid }),
+        },
+        COMPLETE_TIMEOUT_MS,
+        'Server completion timed out'
+      );
+      if (!res.ok || res.data.ok === false) {
+        const rawErr = typeof res.data.error === 'string' ? res.data.error : '';
+        throw new Error(rawErr || `Server completion failed (${res.status}).`);
+      }
+      completedPaymentIds.add(paymentId);
+      if (lastUncertainTransaction?.paymentId === paymentId) {
+        lastUncertainTransaction = null;
+      }
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message === 'Server completion timed out' || err.message.includes('timed out'))
+      ) {
+        lastUncertainTransaction = { paymentId, txid, timestamp: Date.now() };
+      }
+      throw err;
     }
-    completedPaymentIds.add(paymentId);
   })();
 
   inFlightCompletions.set(paymentId, completionPromise);
@@ -233,6 +336,7 @@ export async function fetchPiBackendStatus(): Promise<{
   network: 'testnet';
   sandbox: boolean;
   piApiConfigured: boolean;
+  keySource?: string | null;
 }> {
   try {
     const res = await fetch('/api/health');
@@ -243,12 +347,14 @@ export async function fetchPiBackendStatus(): Promise<{
       ok?: boolean;
       sandbox?: boolean;
       piApiConfigured?: boolean;
+      keySource?: string | null;
     };
     return {
       ok: Boolean(data.ok),
       network: 'testnet',
       sandbox: Boolean(data.sandbox),
       piApiConfigured: Boolean(data.piApiConfigured),
+      keySource: data.keySource ?? null,
     };
   } catch {
     return { ok: false, network: 'testnet', sandbox: false, piApiConfigured: false };
@@ -294,7 +400,7 @@ export async function executePiPayment(
     };
   }
 
-  // Requirement 5: Only allow payment after genuine in-memory Pi authentication
+  // Only allow payment after genuine in-memory Pi authentication
   const session = getPiSession();
   if (!session || !session.accessToken || !session.uid || !session.username) {
     onPhase?.('Waiting for Pi authentication.');
@@ -307,6 +413,19 @@ export async function executePiPayment(
 
   try {
     clearStalePaymentStorage();
+
+    // Reconcile any uncertain network-timed-out payment before creating a new charge
+    const reconciliation = await reconcileUncertainTransaction();
+    if (reconciliation.blockedByActivePayment) {
+      onPhase?.('Payment failed.');
+      return {
+        ok: false,
+        phase: 'Payment failed.',
+        error:
+          reconciliation.message ||
+          'Previous transaction could not be reconciled yet. Please try again shortly.',
+      };
+    }
 
     if (!isPiInitialized()) {
       onPhase?.('Initializing Pi.');
@@ -429,6 +548,9 @@ export async function executePiPayment(
               },
               onCancel: (paymentId: string) => {
                 clearStalePaymentStorage();
+                if (lastUncertainTransaction?.paymentId === paymentId) {
+                  lastUncertainTransaction = null;
+                }
                 onPhase?.('Payment failed.');
                 resolveOnce({
                   ok: false,
