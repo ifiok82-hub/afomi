@@ -56,7 +56,6 @@ export default function PiLoginButton({
               : 'Initializing Pi.'
             : 'Pi SDK loading.')}{' '}
         · Env: {diag.sandbox ? 'Sandbox' : 'Pi Testnet'}
-        {!diag.isHostedFrame ? ' · Open in Pi Browser App' : ''}
       </p>
       {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
     </div>

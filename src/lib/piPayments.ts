@@ -1,8 +1,10 @@
 import {
+  afomiPiLogin,
   getPiSession,
   initPi,
   isPiBrowserEnvironment,
   isPiInitialized,
+  resetPiAuthLock,
   type PiAuthDiagnosticStatus,
   type PiSession,
 } from './piAuth';
@@ -41,7 +43,6 @@ const APPROVE_TIMEOUT_MS = 4200;
 const COMPLETE_TIMEOUT_MS = 8000;
 const CREATE_PAYMENT_TIMEOUT_MS = 120000;
 const STATUS_CHECK_TIMEOUT_MS = 4000;
-const UNCERTAIN_TX_TTL_MS = 120000;
 
 const approvedPaymentIds = new Set<string>();
 const inFlightApprovals = new Map<string, Promise<void>>();
@@ -58,6 +59,7 @@ export function resetPiPaymentLock(): void {
   if (typeof window !== 'undefined') {
     window.__afomi_paying = false;
   }
+  resetPiAuthLock();
   inFlightApprovals.clear();
   inFlightCompletions.clear();
   lastUncertainTransaction = null;
@@ -139,67 +141,6 @@ async function checkServerPaymentState(paymentId: string): Promise<{
   }
 }
 
-async function reconcileUncertainTransaction(): Promise<{
-  blockedByActivePayment: boolean;
-  message?: string;
-}> {
-  if (!lastUncertainTransaction) {
-    return { blockedByActivePayment: false };
-  }
-  const { paymentId, txid, timestamp } = lastUncertainTransaction;
-  if (Date.now() - timestamp > UNCERTAIN_TX_TTL_MS) {
-    lastUncertainTransaction = null;
-    return { blockedByActivePayment: false };
-  }
-
-  const state = await checkServerPaymentState(paymentId);
-  if (!state.checked) {
-    return {
-      blockedByActivePayment: true,
-      message: 'Previous transaction status is still uncertain over the network. Please wait a moment and tap Pay again.',
-    };
-  }
-
-  if (state.expired) {
-    lastUncertainTransaction = null;
-    return { blockedByActivePayment: false };
-  }
-
-  if (state.completed) {
-    lastUncertainTransaction = null;
-    return {
-      blockedByActivePayment: true,
-      message: `Previous payment (${paymentId}) already completed on Pi Network. Refresh or check your orders before charging again.`,
-    };
-  }
-
-  if (txid && state.piStatus === 'transaction_verified') {
-    try {
-      await completePaymentOnce(paymentId, txid);
-      lastUncertainTransaction = null;
-      return {
-        blockedByActivePayment: true,
-        message: `Previous payment (${paymentId}) was verified and completed on retry.`,
-      };
-    } catch {
-      return {
-        blockedByActivePayment: true,
-        message: `Previous payment (${paymentId}) is still awaiting completion confirmation.`,
-      };
-    }
-  }
-
-  if (state.approved) {
-    return {
-      blockedByActivePayment: true,
-      message: `A payment (${paymentId}) is currently approved and awaiting Pi Wallet completion. Finish or cancel it in Pi Wallet first.`,
-    };
-  }
-
-  lastUncertainTransaction = null;
-  return { blockedByActivePayment: false };
-}
-
 async function approvePaymentOnce(paymentId: string): Promise<void> {
   if (approvedPaymentIds.has(paymentId)) {
     return;
@@ -230,11 +171,7 @@ async function approvePaymentOnce(paymentId: string): Promise<void> {
         }
         if (rawErr === 'payment_not_found_stale' || piStatus === 'not_found' || status === 404) {
           clearStalePaymentStorage();
-          throw new Error(
-            rawErr && rawErr !== 'payment_not_found_stale'
-              ? rawErr
-              : `Pi API returned 404 for payment ${paymentId}. Verify Netlify PI_NETWORK_API_KEY matches this AFOMI app.`
-          );
+          throw new Error('Tap Pay again for fresh payment');
         }
         throw new Error(rawErr || `Developer approval failed (${status}).`);
       }
@@ -396,40 +333,23 @@ export async function executePiPayment(
     return {
       ok: false,
       phase: 'Payment failed.',
-      error: 'Pi SDK is not loaded. Open AFOMI inside Pi Browser.',
-    };
-  }
-
-  // Only allow payment after genuine in-memory Pi authentication
-  const session = getPiSession();
-  if (!session || !session.accessToken || !session.uid || !session.username) {
-    onPhase?.('Waiting for Pi authentication.');
-    return {
-      ok: false,
-      phase: 'Waiting for Pi authentication.',
-      error: 'Please authenticate with Pi first before paying.',
+      error: 'Open in Pi Browser, not Chrome',
     };
   }
 
   try {
     clearStalePaymentStorage();
 
-    // Reconcile any uncertain network-timed-out payment before creating a new charge
-    const reconciliation = await reconcileUncertainTransaction();
-    if (reconciliation.blockedByActivePayment) {
-      onPhase?.('Payment failed.');
-      return {
-        ok: false,
-        phase: 'Payment failed.',
-        error:
-          reconciliation.message ||
-          'Previous transaction could not be reconciled yet. Please try again shortly.',
-      };
-    }
-
     if (!isPiInitialized()) {
       onPhase?.('Initializing Pi.');
       await initPi((s) => onPhase?.(s));
+    }
+
+    let session = getPiSession();
+    if (!session || !session.accessToken || !session.uid || !session.username) {
+      onPhase?.('Waiting for Pi authentication.');
+      session = await afomiPiLogin((s) => onPhase?.(s));
+      params.onAuthenticated?.(session);
     }
 
     if (window.__afomi_paying) {

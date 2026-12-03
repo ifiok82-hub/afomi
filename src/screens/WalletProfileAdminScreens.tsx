@@ -535,8 +535,7 @@ export const ProfilePage: React.FC = () => {
                 Authenticate with Pi Testnet (username, payments) to enable Escrow payments.
               </p>
               <p className="text-[11px] text-[#645E72]">
-                {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'} · Bridge:{' '}
-                {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'}
               </p>
               {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
             </div>
@@ -545,11 +544,13 @@ export const ProfilePage: React.FC = () => {
         {!isPiVerified && (
           <button
             type="button"
-            disabled={piAuthLoading}
-            onClick={() => void loginWithPi()}
-            className="min-h-[42px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+            onClick={async () => {
+              const res = await loginWithPi();
+              if (!res.ok && res.error) window.alert(res.error);
+            }}
+            className="min-h-[42px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
           >
-            {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+            {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
           </button>
         )}
       </div>

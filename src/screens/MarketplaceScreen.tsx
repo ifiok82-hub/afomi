@@ -125,7 +125,7 @@ export const MarketplaceScreen: React.FC<{
   const handleCheckout = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying || cartTotalPi <= 0 || !isPiVerified) return;
+    if (isPaying || cartTotalPi <= 0) return;
     setIsPaying(true);
     setPaymentStatus('Opening Pi Wallet.');
     setPayError('');
@@ -191,7 +191,7 @@ export const MarketplaceScreen: React.FC<{
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying || !isPiVerified) return;
+    if (isPaying) return;
     setIsPaying(true);
     setPaymentStatus('Opening Pi Wallet.');
     setPayError('');
@@ -570,16 +570,17 @@ export const MarketplaceScreen: React.FC<{
                     </span>
                     <button
                       type="button"
-                      disabled={piAuthLoading}
-                      onClick={() => void loginWithPi()}
-                      className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                      onClick={async () => {
+                        const res = await loginWithPi();
+                        if (!res.ok && res.error) window.alert(res.error);
+                      }}
+                      className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                     >
-                      {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                      {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
                     </button>
                   </div>
                   <p className="text-[11px] text-amber-900/80">
-                    Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'} · Bridge:{' '}
-                    {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                    Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'}
                   </p>
                   {piAuthError && (
                     <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>
@@ -596,7 +597,7 @@ export const MarketplaceScreen: React.FC<{
                 <div className="flex flex-col sm:flex-row gap-3">
                   <button
                     type="button"
-                    disabled={!isPiVerified || isPaying}
+                    disabled={isPaying}
                     onClick={(e) => void handleBuyNow(e, selectedProduct)}
                     className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                   >
@@ -731,14 +732,16 @@ export const MarketplaceScreen: React.FC<{
                   <div className="space-y-1.5">
                     <button
                       type="button"
-                      disabled={piAuthLoading}
-                      onClick={() => void loginWithPi()}
-                      className="w-full min-h-[42px] rounded-xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] font-bold text-xs cursor-pointer"
+                      onClick={async () => {
+                        const res = await loginWithPi();
+                        if (!res.ok && res.error) window.alert(res.error);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-[#FFC107] hover:bg-[#f0b400] text-[#2B1F00] font-bold text-xs cursor-pointer"
                     >
-                      {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Step 1: Login with Pi'}
+                      {piAuthLoading ? 'Waiting for Pi...' : 'Step 1: Login with Pi'}
                     </button>
                     <p className="text-[11px] text-[#645E72]">
-                      {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                      Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'}
                     </p>
                     {piAuthError && (
                       <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>
@@ -752,7 +755,7 @@ export const MarketplaceScreen: React.FC<{
                 )}
                 <button
                   type="button"
-                  disabled={!isPiVerified || isPaying}
+                  disabled={isPaying}
                   onClick={(e) => void handleCheckout(e)}
                   className="w-full min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >

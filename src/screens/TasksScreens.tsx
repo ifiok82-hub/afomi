@@ -90,7 +90,7 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying || !isPiVerified) return;
+    if (isPaying) return;
     const pricePi = Number(task.pricePi ?? task.payPerWorker);
     setIsPaying(true);
     setPayingTaskId(task.id);
@@ -358,7 +358,7 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                       </button>
                       <button
                         type="button"
-                        disabled={!isPiVerified || isPaying}
+                        disabled={isPaying}
                         onClick={(e) => void handlePayEscrow(e, task)}
                         className="min-h-[42px] px-3 py-2 rounded-xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-50 text-[#2B1F00] text-xs font-bold whitespace-nowrap cursor-pointer"
                       >
@@ -366,7 +366,7 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                           ? paymentStatus || 'Opening Pi Wallet.'
                           : isPiVerified
                           ? `Pay ${Number(task.pricePi ?? task.payPerWorker).toFixed(2)} Pi - Escrow`
-                          : 'Auth Pi First'}
+                          : 'Authenticate with Pi to Pay'}
                       </button>
                       <button
                         type="button"
@@ -544,15 +544,17 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                     </span>
                     <button
                       type="button"
-                      disabled={piAuthLoading}
-                      onClick={() => void loginWithPi()}
-                      className="min-h-[38px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      onClick={async () => {
+                        const res = await loginWithPi();
+                        if (!res.ok && res.error) window.alert(res.error);
+                      }}
+                      className="min-h-[38px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                     >
-                      {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                      {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
                     </button>
                   </div>
                   <p className="text-[11px] text-amber-900/80">
-                    {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                    Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'}
                   </p>
                   {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
                 </div>
@@ -566,7 +568,7 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                 )}
                 <button
                   type="button"
-                  disabled={!isPiVerified || isPaying}
+                  disabled={isPaying}
                   onClick={(e) => void handlePayEscrow(e, selectedTask)}
                   className="w-full min-h-[46px] rounded-2xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-50 text-[#2B1F00] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
@@ -765,7 +767,7 @@ export const PostTaskPage: React.FC = () => {
   const handlePayWithPi = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying || !isPiVerified) return;
+    if (isPaying) return;
     setIsPaying(true);
     setPaymentStatus('Opening Pi Wallet.');
     setErrorMsg('');
@@ -1033,15 +1035,17 @@ export const PostTaskPage: React.FC = () => {
                 </p>
                 <button
                   type="button"
-                  disabled={piAuthLoading}
-                  onClick={() => void loginWithPi()}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  onClick={async () => {
+                    const res = await loginWithPi();
+                    if (!res.ok && res.error) window.alert(res.error);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                 >
-                  {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                  {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
                 </button>
               </div>
               <p className="text-[11px] text-amber-900/80">
-                Status: {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'}
               </p>
               {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
             </div>
@@ -1056,7 +1060,7 @@ export const PostTaskPage: React.FC = () => {
             <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
-                disabled={!isPiVerified || isPaying}
+                disabled={isPaying}
                 onClick={(e) => void handlePayWithPi(e)}
                 className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >

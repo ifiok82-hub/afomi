@@ -1,7 +1,7 @@
 import { validateCatalogAmount } from './_catalog.js';
 
 const PI_API_BASE = 'https://api.minepi.com/v2/payments';
-const APPROVE_TIMEOUT_MS = 7000;
+const APPROVE_TIMEOUT_MS = 4000;
 
 function jsonResponse(statusCode, body) {
   return {
@@ -82,7 +82,9 @@ async function callPiApproveApi(url, method, apiKey, timeoutMs) {
       method,
       headers: {
         Authorization: `Key ${apiKey}`,
+        'Content-Type': 'application/json',
       },
+      body: method === 'POST' ? JSON.stringify({}) : undefined,
       signal: controller.signal,
     });
     const rawText = await res.text().catch(() => '');
@@ -154,11 +156,6 @@ export const handler = async (event) => {
     let result;
     try {
       result = await callPiApproveApi(url, method, apiKey, APPROVE_TIMEOUT_MS);
-      // Single brief retry if Pi returns 404 immediately after createPayment due to propagation lag
-      if (!checkOnly && result.res.status === 404) {
-        await new Promise((r) => setTimeout(r, 250));
-        result = await callPiApproveApi(url, method, apiKey, APPROVE_TIMEOUT_MS);
-      }
     } catch (e) {
       if (e && e.name === 'AbortError') {
         console.error('pi-approve timeout', paymentId);
@@ -180,10 +177,16 @@ export const handler = async (event) => {
         payment && typeof payment === 'object'
           ? payment.error || payment.error_code || payment.message || null
           : null;
-      const errorMsg =
-        piRes.status === 404
-          ? `Pi API returned 404 (${piErr || 'payment_not_found'}) for paymentId ${paymentId}. Ensure Netlify ${keySource} matches this AFOMI app in Pi Developer Portal.`
-          : `Pi Platform payment approval failed (${piRes.status}${piErr ? `: ${piErr}` : ''}).`;
+      if (piRes.status === 404) {
+        console.error('pi-approve 404 payment_not_found_stale', paymentId, keySource);
+        return jsonResponse(404, {
+          ok: false,
+          piStatus: 'not_found',
+          error: 'payment_not_found_stale',
+          details: safeDetails(payment, rawText, 404, keySource),
+        });
+      }
+      const errorMsg = `Pi Platform payment approval failed (${piRes.status}${piErr ? `: ${piErr}` : ''}).`;
       console.error('pi-approve failed', paymentId, piRes.status, piErr || '');
       return jsonResponse(piRes.status, {
         ok: false,

@@ -277,15 +277,17 @@ export const SubscriptionsPage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    disabled={piAuthLoading}
-                    onClick={() => void loginWithPi()}
-                    className="px-3 py-1.5 rounded-lg bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    onClick={async () => {
+                      const res = await loginWithPi();
+                      if (!res.ok && res.error) window.alert(res.error);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                   >
-                    {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                    {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
                   </button>
                 </div>
                 <p className="text-[11px] text-amber-900/80">
-                  {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                  Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'}
                 </p>
                 {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
               </div>
@@ -300,11 +302,11 @@ export const SubscriptionsPage: React.FC = () => {
               <div className="flex gap-3">
                 <button
                   type="button"
-                  disabled={!isPiVerified || isPaying}
+                  disabled={isPaying}
                   onClick={async (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (isPaying || !approvingPlan || !isPiVerified) return;
+                    if (isPaying || !approvingPlan) return;
                     setIsPaying(true);
                     setPaymentStatus('Opening Pi Wallet.');
                     setPayError('');

@@ -491,14 +491,15 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       applyVerifiedPiIdentity(session.uid, session.username);
       return { ok: true };
     } catch (err) {
-      setState((prev) => ({ ...prev, piAuthLoading: false }));
       setPiDiagnostics(getPiEnvironmentDiagnostics());
       const message =
         err instanceof Error ? err.message : 'Pi authentication failed or cancelled.';
       setPiAuthError(message);
-      setPiDiagnosticStatus(message);
+      setPiDiagnosticStatus('Pi SDK ready.');
       console.log('Pi login error:', message);
       return { ok: false, error: message || 'Pi authentication cancelled.' };
+    } finally {
+      setState((prev) => ({ ...prev, piAuthLoading: false }));
     }
   };
 
