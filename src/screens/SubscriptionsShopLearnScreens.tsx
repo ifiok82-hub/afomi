@@ -31,6 +31,10 @@ import { Course, Product, SubscriptionPlan } from '../types/afomi';
 export const SubscriptionsPage: React.FC = () => {
   const {
     user,
+    isPiVerified,
+    piDiagnosticStatus,
+    piAuthError,
+    piDiagnostics,
     subscriptionPlans,
     activeSubscriptions,
     availableBalance,
@@ -259,25 +263,31 @@ export const SubscriptionsPage: React.FC = () => {
               </span>
             </p>
 
-            {user?.piAuthenticated ? (
+            {isPiVerified ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>PI VERIFIED TESTNET</span>
+                <span>PI VERIFIED TESTNET · {user?.piUsername}</span>
               </div>
             ) : (
-              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs text-amber-900 font-semibold">
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
-                  <span>Pi Wallet will prompt automatically when you tap Approve &amp; Lock.</span>
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs text-amber-900 font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
+                    <span>Step 1: Authenticate with Pi first to enable Pay.</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={piAuthLoading}
+                    onClick={() => void loginWithPi()}
+                    className="px-3 py-1.5 rounded-lg bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  >
+                    {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={piAuthLoading}
-                  onClick={() => loginWithPi()}
-                  className="px-3 py-1.5 rounded-lg bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
-                >
-                  {piAuthLoading ? 'Connecting...' : 'Login with Pi'}
-                </button>
+                <p className="text-[11px] text-amber-900/80">
+                  {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                </p>
+                {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
               </div>
             )}
 
@@ -290,13 +300,13 @@ export const SubscriptionsPage: React.FC = () => {
               <div className="flex gap-3">
                 <button
                   type="button"
-                  disabled={isPaying}
+                  disabled={!isPiVerified || isPaying}
                   onClick={async (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (isPaying || !approvingPlan) return;
+                    if (isPaying || !approvingPlan || !isPiVerified) return;
                     setIsPaying(true);
-                    setPaymentStatus('Initializing Pi Wallet.');
+                    setPaymentStatus('Opening Pi Wallet.');
                     setPayError('');
                     let alertMessage = '';
                     try {
@@ -351,8 +361,10 @@ export const SubscriptionsPage: React.FC = () => {
                   {isPaying && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>
                     {isPaying
-                      ? paymentStatus || 'Verifying Pi Payment...'
-                      : `Pay ${approvingPlan.pricePi.toFixed(2)} Pi - Escrow`}
+                      ? paymentStatus || 'Opening Pi Wallet.'
+                      : isPiVerified
+                      ? `Pay ${approvingPlan.pricePi.toFixed(2)} Pi - Escrow`
+                      : 'Authenticate with Pi to Pay'}
                   </span>
                 </button>
                 <button

@@ -218,6 +218,10 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
     user,
     isCeo,
     isAdminUnlocked,
+    isPiVerified,
+    piAuthLoading,
+    piDiagnosticStatus,
+    loginWithPi,
     adminSettings,
     cart,
     notifications,
@@ -265,9 +269,9 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
   const handleFooterTestPayment = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    if (testingPi) return;
+    if (testingPi || !isPiVerified) return;
     setTestingPi(true);
-    setTestPhase('Initializing Pi Wallet.');
+    setTestPhase('Opening Pi Wallet.');
     let alertMessage = '';
     try {
       clearStalePaymentStorage();
@@ -290,7 +294,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
             ? 'Payment expired. Tap Test 1.0 Pi Payment again.'
             : 'Payment was not completed. Tap again.');
       } else {
-        alertMessage = 'Payment successful. 1.0 Pi Testnet transaction completed!';
+        alertMessage = 'Payment completed. 1.0 Pi Testnet transaction verified!';
       }
     } catch (err) {
       console.error(err);
@@ -530,14 +534,31 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
           >
             Terms of Service
           </button>
+          {!isPiVerified && (
+            <button
+              type="button"
+              disabled={piAuthLoading}
+              onClick={() => void loginWithPi()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6A1B9A] hover:bg-[#581482] disabled:opacity-60 text-white font-bold cursor-pointer"
+            >
+              {piAuthLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}</span>
+            </button>
+          )}
           <button
             type="button"
-            disabled={testingPi}
+            disabled={!isPiVerified || testingPi}
             onClick={(e) => void handleFooterTestPayment(e)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] font-bold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-50 text-[#2B1F00] font-bold cursor-pointer"
           >
             {testingPi && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>{testingPi ? testPhase || 'Testing Pi...' : 'Test 1.0 Pi Payment'}</span>
+            <span>
+              {testingPi
+                ? testPhase || 'Opening Pi Wallet.'
+                : isPiVerified
+                ? 'Test 1.0 Pi Payment'
+                : 'Auth Pi to Test 1.0 Pi'}
+            </span>
           </button>
           {isInstallable && !isInstalled && (
             <button

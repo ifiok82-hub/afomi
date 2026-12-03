@@ -17,8 +17,15 @@ import {
   INITIAL_WALLET_TRANSACTIONS,
   PI_TO_NAIRA_RATE,
 } from '../data/seedData';
-import { afomiPiLogin, initPi, signOutPi } from '../lib/piAuth';
-import { checkServerIncompletePayments, executePiPayment } from '../lib/piPayments';
+import {
+  afomiPiLogin,
+  getPiEnvironmentDiagnostics,
+  getPiSession,
+  initPi,
+  signOutPi,
+  type PiEnvironmentDiagnostics,
+} from '../lib/piAuth';
+import { executePiPayment } from '../lib/piPayments';
 import { sanitizeText, validatePiAmount, validateRequired, validateWorkersCount } from '../lib/validation';
 import {
   ActiveSubscription,
@@ -117,10 +124,10 @@ const CEO_USER: UserProfile = {
   kycVerified: true,
   rating: 5.0,
   joinedDate: '2026-01-01',
-  piAuthenticated: true,
-  piUid: 'pi_tn_ceo_01',
-  piUsername: '@afomi_ceo',
-  piWalletAddress: 'GTESTCEOAFOMI001TESTNETWALLET',
+  piAuthenticated: false,
+  piUid: undefined,
+  piUsername: undefined,
+  piWalletAddress: undefined,
 };
 
 const INITIAL_CEO_CHAT: CeoChatMessage[] = [
@@ -218,6 +225,10 @@ interface NewProductPayload {
 interface AfomiContextValue extends AfomiState {
   isCeo: boolean;
   isAdminUnlocked: boolean;
+  isPiVerified: boolean;
+  piDiagnosticStatus: string;
+  piAuthError: string;
+  piDiagnostics: PiEnvironmentDiagnostics;
   feeRate: number;
   nairaRate: number;
   navigate: (route: AppRoute) => void;
@@ -301,16 +312,37 @@ interface AfomiContextValue extends AfomiState {
 const AfomiContext = createContext<AfomiContextValue | null>(null);
 
 export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [piDiagnosticStatus, setPiDiagnosticStatus] = useState<string>('Pi SDK loading.');
+  const [piAuthError, setPiAuthError] = useState<string>('');
+  const [piDiagnostics, setPiDiagnostics] = useState<PiEnvironmentDiagnostics>(() =>
+    getPiEnvironmentDiagnostics()
+  );
+
   const [state, setState] = useState<AfomiState>(() => {
     const urlRoute = getInitialRouteFromUrl();
+    const liveSession = getPiSession();
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as AfomiState;
         const base = createDefaultState(parsed.adminSettings?.demoMode ?? ENV_DEMO_MODE);
+        // Never restore stale piAuthenticated from localStorage; require real in-memory PiSession
+        const sanitizedUser = parsed.user
+          ? {
+              ...parsed.user,
+              piAuthenticated: Boolean(liveSession?.accessToken),
+              piUid: liveSession?.uid,
+              piUsername: liveSession?.username
+                ? liveSession.username.startsWith('@')
+                  ? liveSession.username
+                  : `@${liveSession.username}`
+                : undefined,
+            }
+          : null;
         return {
           ...base,
           ...parsed,
+          user: sanitizedUser,
           route: urlRoute || parsed.route || 'splash',
           piAuthLoading: false,
           paymentPhase: null,
@@ -323,27 +355,28 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return createDefaultState(ENV_DEMO_MODE);
   });
 
-  // Initialize Pi SDK v2.0 & check incomplete payments on app load
+  // Initialize official Pi SDK v2.0 once on app load and record real diagnostics
   useEffect(() => {
-    void initPi().catch(() => undefined);
-    void checkServerIncompletePayments().then((count) => {
-      if (count > 0) {
-        setState((prev) => ({
-          ...prev,
-          notifications: [
-            {
-              id: `notif-inc-${Date.now()}`,
-              title: 'Incomplete Payment Check Completed',
-              message: `Checked ${count} pending Testnet payment record(s) with server.`,
-              time: 'Just now',
-              read: false,
-              type: 'lock',
-            },
-            ...prev.notifications,
-          ],
-        }));
-      }
-    });
+    let active = true;
+    void initPi((status) => {
+      if (!active) return;
+      setPiDiagnosticStatus(status);
+      setPiDiagnostics(getPiEnvironmentDiagnostics());
+    })
+      .then(() => {
+        if (!active) return;
+        setPiDiagnosticStatus('Pi SDK ready.');
+        setPiDiagnostics(getPiEnvironmentDiagnostics());
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Pi SDK failed to initialize.';
+        setPiDiagnosticStatus(msg);
+        setPiDiagnostics(getPiEnvironmentDiagnostics());
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -411,6 +444,7 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const formattedUsername = rawUsername.startsWith('@') ? rawUsername : `@${rawUsername}`;
     const derivedWallet = `GTEST${cleanUid.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 18)}AFOMI`;
 
+    setPiDiagnostics(getPiEnvironmentDiagnostics());
     setState((prev) => {
       const nextUser: UserProfile = {
         ...(prev.user || DEFAULT_USER),
@@ -446,15 +480,24 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const loginWithPi = async (): Promise<{ ok: boolean; error?: string }> => {
+    setPiAuthError('');
     setState((prev) => ({ ...prev, piAuthLoading: true }));
     try {
-      const session = await afomiPiLogin();
+      const session = await afomiPiLogin((status) => {
+        setPiDiagnosticStatus(status);
+        setPiDiagnostics(getPiEnvironmentDiagnostics());
+      });
+      setPiDiagnosticStatus('Authentication successful.');
       applyVerifiedPiIdentity(session.uid, session.username);
       return { ok: true };
     } catch (err) {
       setState((prev) => ({ ...prev, piAuthLoading: false }));
-      const message = err instanceof Error ? err.message : 'Pi authentication failed or cancelled.';
-      console.log('Pi login failed:', message);
+      setPiDiagnostics(getPiEnvironmentDiagnostics());
+      const message =
+        err instanceof Error ? err.message : 'Pi authentication failed or cancelled.';
+      setPiAuthError(message);
+      setPiDiagnosticStatus(message);
+      console.log('Pi login error:', message);
       return { ok: false, error: message || 'Pi authentication cancelled.' };
     }
   };
@@ -503,6 +546,8 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const logout = () => {
     signOutPi();
+    setPiAuthError('');
+    setPiDiagnostics(getPiEnvironmentDiagnostics());
     void fetch('/api/pi/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
     setState((prev) => ({ ...prev, user: null, adminPinUnlocked: false, route: 'auth' }));
     showToast('Signed out of AFOMI.', 'info');
@@ -1675,10 +1720,18 @@ Earn Pi with your own hand: translate African languages, verify retail prices, s
     showToast('Demo data reset to clean baseline.', 'info');
   };
 
+  const isPiVerified = Boolean(
+    state.user?.piAuthenticated && piDiagnostics.verified
+  );
+
   const value: AfomiContextValue = {
     ...state,
     isCeo,
     isAdminUnlocked,
+    isPiVerified,
+    piDiagnosticStatus,
+    piAuthError,
+    piDiagnostics,
     feeRate,
     nairaRate: PI_TO_NAIRA_RATE,
     navigate,

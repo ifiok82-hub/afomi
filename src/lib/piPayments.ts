@@ -1,13 +1,19 @@
-import { afomiPiLogin, initPi, type PiSession } from './piAuth';
+import {
+  getPiSession,
+  initPi,
+  isPiBrowserEnvironment,
+  isPiInitialized,
+  type PiAuthDiagnosticStatus,
+  type PiSession,
+} from './piAuth';
 
 export type PiPaymentPhase =
-  | 'Initializing Pi Wallet.'
-  | 'Authenticating with Pi Network.'
-  | 'Creating payment.'
-  | 'Awaiting developer approval.'
+  | PiAuthDiagnosticStatus
+  | 'Opening Pi Wallet.'
+  | 'Waiting for payment approval.'
   | 'Payment approved.'
   | 'Completing payment.'
-  | 'Payment successful.'
+  | 'Payment completed.'
   | 'Payment expired.'
   | 'Payment failed.';
 
@@ -28,6 +34,8 @@ export interface PiPaymentOutcome {
   phase?: PiPaymentPhase;
   error?: string;
 }
+
+export { isPiBrowserEnvironment };
 
 const APPROVE_TIMEOUT_MS = 4200;
 const COMPLETE_TIMEOUT_MS = 8000;
@@ -162,9 +170,13 @@ async function approvePaymentOnce(paymentId: string): Promise<void> {
           return;
         }
         if (state.checked && state.expired) {
-          throw new Error('Payment expired before approval completed. Tap Pay again for a fresh payment.');
+          throw new Error(
+            'Payment expired before approval completed. Tap Pay again for a fresh payment.'
+          );
         }
-        throw new Error('Approval timed out before confirmation. Tap Pay again for a fresh payment.');
+        throw new Error(
+          'Approval timed out before confirmation. Tap Pay again for a fresh payment.'
+        );
       }
       throw err;
     }
@@ -216,12 +228,6 @@ async function completePaymentOnce(paymentId: string, txid: string): Promise<voi
   }
 }
 
-export function isPiBrowserEnvironment(): boolean {
-  if (typeof window === 'undefined') return false;
-  const ua = window.navigator.userAgent.toLowerCase();
-  return ua.includes('pibrowser') || ua.includes('pinet');
-}
-
 export async function fetchPiBackendStatus(): Promise<{
   ok: boolean;
   network: 'testnet';
@@ -231,7 +237,7 @@ export async function fetchPiBackendStatus(): Promise<{
   try {
     const res = await fetch('/api/health');
     if (!res.ok) {
-      return { ok: false, network: 'testnet', sandbox: true, piApiConfigured: false };
+      return { ok: false, network: 'testnet', sandbox: false, piApiConfigured: false };
     }
     const data = (await res.json()) as {
       ok?: boolean;
@@ -241,11 +247,11 @@ export async function fetchPiBackendStatus(): Promise<{
     return {
       ok: Boolean(data.ok),
       network: 'testnet',
-      sandbox: data.sandbox !== false,
+      sandbox: Boolean(data.sandbox),
       piApiConfigured: Boolean(data.piApiConfigured),
     };
   } catch {
-    return { ok: false, network: 'testnet', sandbox: true, piApiConfigured: false };
+    return { ok: false, network: 'testnet', sandbox: false, piApiConfigured: false };
   }
 }
 
@@ -253,7 +259,7 @@ export async function handleIncompletePayment(payment: {
   identifier: string;
   transaction?: { txid?: string };
 }): Promise<{ resolved: boolean; status: string }> {
-  console.log('Ignoring stale incomplete payment', payment?.identifier);
+  console.log('Incomplete payment observed:', payment?.identifier);
   return { resolved: false, status: 'IGNORED' };
 }
 
@@ -261,8 +267,10 @@ export async function checkServerIncompletePayments(): Promise<number> {
   return 0;
 }
 
-export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPaymentOutcome> {
-  const { amount, memo, metadata, onPhase, onAuthenticated } = params;
+export async function executePiPayment(
+  params: PiPaymentCallbacks
+): Promise<PiPaymentOutcome> {
+  const { amount, memo, metadata, onPhase } = params;
 
   if (typeof window !== 'undefined' && window.__afomi_paying) {
     throw new Error('Payment already in progress');
@@ -282,20 +290,28 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
     return {
       ok: false,
       phase: 'Payment failed.',
-      error: 'Please open AFOMI in Pi Browser to complete real Pi Testnet payment.',
+      error: 'Pi SDK is not loaded. Open AFOMI inside Pi Browser.',
+    };
+  }
+
+  // Requirement 5: Only allow payment after genuine in-memory Pi authentication
+  const session = getPiSession();
+  if (!session || !session.accessToken || !session.uid || !session.username) {
+    onPhase?.('Waiting for Pi authentication.');
+    return {
+      ok: false,
+      phase: 'Waiting for Pi authentication.',
+      error: 'Please authenticate with Pi first before paying.',
     };
   }
 
   try {
     clearStalePaymentStorage();
 
-    onPhase?.('Initializing Pi Wallet.');
-    await initPi();
-
-    onPhase?.('Authenticating with Pi Network.');
-    const session = await afomiPiLogin();
-    onAuthenticated?.(session);
-    clearStalePaymentStorage();
+    if (!isPiInitialized()) {
+      onPhase?.('Initializing Pi.');
+      await initPi((s) => onPhase?.(s));
+    }
 
     if (window.__afomi_paying) {
       throw new Error('Payment already in progress');
@@ -344,11 +360,12 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
             ok: false,
             expired: true,
             phase: 'Payment expired.',
-            error: 'Payment expired before completion. Product was NOT unlocked — tap Pay again.',
+            error:
+              'Payment expired before completion. Product was NOT unlocked — tap Pay again.',
           });
         }, CREATE_PAYMENT_TIMEOUT_MS);
 
-        onPhase?.('Creating payment.');
+        onPhase?.('Opening Pi Wallet.');
         try {
           const maybePromise = Pi.createPayment!(
             {
@@ -365,7 +382,7 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
             {
               onReadyForServerApproval: async (paymentId: string) => {
                 try {
-                  onPhase?.('Awaiting developer approval.');
+                  onPhase?.('Waiting for payment approval.');
                   await approvePaymentOnce(paymentId);
                   onPhase?.('Payment approved.');
                 } catch (err) {
@@ -390,12 +407,12 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
                 try {
                   onPhase?.('Completing payment.');
                   await completePaymentOnce(paymentId, txid);
-                  onPhase?.('Payment successful.');
+                  onPhase?.('Payment completed.');
                   resolveOnce({
                     ok: true,
                     paymentId,
                     txid,
-                    phase: 'Payment successful.',
+                    phase: 'Payment completed.',
                   });
                 } catch (err) {
                   const errMsg =
@@ -418,11 +435,12 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
                   paymentId,
                   cancelled: true,
                   phase: 'Payment failed.',
-                  error: 'Payment was cancelled and not completed. Tap Pay again to retry.',
+                  error:
+                    'Payment was cancelled and not completed. Tap Pay again to retry.',
                 });
               },
               onError: (error: unknown, payment?: { identifier?: string }) => {
-                console.log('Pi.createPayment onError:', error, payment);
+                console.log('Pi.createPayment onError:', error, payment?.identifier);
                 clearStalePaymentStorage();
                 const msg =
                   error instanceof Error
@@ -448,7 +466,10 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
             }
           ) as unknown;
 
-          if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+          if (
+            maybePromise &&
+            typeof (maybePromise as Promise<unknown>).catch === 'function'
+          ) {
             (maybePromise as Promise<unknown>).catch((err: unknown) => {
               console.log('Pi.createPayment rejected:', err);
               clearStalePaymentStorage();
@@ -489,7 +510,8 @@ export async function executePiPayment(params: PiPaymentCallbacks): Promise<PiPa
     return {
       ok: false,
       phase: 'Payment failed.',
-      error: err instanceof Error ? err.message : 'Tap Pay again for a fresh payment.',
+      error:
+        err instanceof Error ? err.message : 'Tap Pay again for a fresh payment.',
     };
   }
 }

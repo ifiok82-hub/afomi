@@ -4,7 +4,7 @@
   "category": "Marketplace / Earn",
   "version": "1.0.0",
   "network": "testnet",
-  "sandbox": true,
+  "sandbox": false,
   "icon": "/assets/aistudio/afomi_logo_cutout_d1dd7127.png",
   "privacy_policy": "/privacy",
   "terms_of_service": "/terms",

@@ -45,6 +45,10 @@ export const MarketplaceScreen: React.FC<{
     cart,
     orders,
     user,
+    isPiVerified,
+    piDiagnosticStatus,
+    piAuthError,
+    piDiagnostics,
     availableBalance,
     nairaRate,
     piAuthLoading,
@@ -121,9 +125,9 @@ export const MarketplaceScreen: React.FC<{
   const handleCheckout = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying || cartTotalPi <= 0) return;
+    if (isPaying || cartTotalPi <= 0 || !isPiVerified) return;
     setIsPaying(true);
-    setPaymentStatus('Initializing Pi Wallet.');
+    setPaymentStatus('Opening Pi Wallet.');
     setPayError('');
     let alertMessage = '';
     try {
@@ -187,9 +191,9 @@ export const MarketplaceScreen: React.FC<{
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying) return;
+    if (isPaying || !isPiVerified) return;
     setIsPaying(true);
-    setPaymentStatus('Initializing Pi Wallet.');
+    setPaymentStatus('Opening Pi Wallet.');
     setPayError('');
     let alertMessage = '';
     try {
@@ -553,24 +557,33 @@ export const MarketplaceScreen: React.FC<{
                 <p className="text-sm text-[#645E72] mt-3 leading-relaxed">{selectedProduct.description}</p>
               </div>
 
-              {user?.piAuthenticated ? (
+              {isPiVerified ? (
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>PI VERIFIED TESTNET</span>
+                  <span>PI VERIFIED TESTNET · {user?.piUsername}</span>
                 </div>
               ) : (
-                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <span className="text-xs font-bold text-amber-900">
-                    Pi Wallet opens automatically when you tap Buy Now.
-                  </span>
-                  <button
-                    type="button"
-                    disabled={piAuthLoading}
-                    onClick={() => void loginWithPi()}
-                    className="min-h-[38px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold cursor-pointer"
-                  >
-                    {piAuthLoading ? 'Connecting...' : 'Login with Pi'}
-                  </button>
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <span className="text-xs font-bold text-amber-900">
+                      Step 1: Authenticate with Pi first to enable Pay.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={piAuthLoading}
+                      onClick={() => void loginWithPi()}
+                      className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-amber-900/80">
+                    Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'} · Bridge:{' '}
+                    {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                  </p>
+                  {piAuthError && (
+                    <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>
+                  )}
                 </div>
               )}
 
@@ -583,19 +596,23 @@ export const MarketplaceScreen: React.FC<{
                 <div className="flex flex-col sm:flex-row gap-3">
                   <button
                     type="button"
-                    disabled={isPaying}
+                    disabled={!isPiVerified || isPaying}
                     onClick={(e) => void handleBuyNow(e, selectedProduct)}
                     className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {isPaying ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                        <span>{paymentStatus || 'Verifying Pi Payment...'}</span>
+                        <span>{paymentStatus || 'Opening Pi Wallet.'}</span>
                       </>
                     ) : (
                       <>
                         <Lock className="w-4 h-4 text-[#FFC107]" />
-                        <span>Pay {Number(selectedProduct.pricePi).toFixed(2)} Pi - Escrow</span>
+                        <span>
+                          {isPiVerified
+                            ? `Pay ${Number(selectedProduct.pricePi).toFixed(2)} Pi - Escrow`
+                            : 'Authenticate with Pi to Pay'}
+                        </span>
                       </>
                     )}
                   </button>
@@ -705,20 +722,28 @@ export const MarketplaceScreen: React.FC<{
                     {cartTotalPi.toFixed(2)} Pi (₦{Math.round(cartTotalPi * nairaRate).toLocaleString()})
                   </span>
                 </div>
-                {user?.piAuthenticated ? (
+                {isPiVerified ? (
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>PI VERIFIED TESTNET</span>
+                    <span>PI VERIFIED TESTNET · {user?.piUsername}</span>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={piAuthLoading}
-                    onClick={() => void loginWithPi()}
-                    className="w-full min-h-[42px] rounded-xl bg-[#FFC107] text-[#2B1F00] font-bold text-xs cursor-pointer"
-                  >
-                    {piAuthLoading ? 'Connecting Pi Testnet...' : 'Login with Pi'}
-                  </button>
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      disabled={piAuthLoading}
+                      onClick={() => void loginWithPi()}
+                      className="w-full min-h-[42px] rounded-xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] font-bold text-xs cursor-pointer"
+                    >
+                      {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Step 1: Login with Pi'}
+                    </button>
+                    <p className="text-[11px] text-[#645E72]">
+                      {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                    </p>
+                    {piAuthError && (
+                      <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>
+                    )}
+                  </div>
                 )}
                 {(paymentStatus || payError) && (
                   <p className="text-xs font-medium text-[#645E72]">
@@ -727,19 +752,23 @@ export const MarketplaceScreen: React.FC<{
                 )}
                 <button
                   type="button"
-                  disabled={isPaying}
+                  disabled={!isPiVerified || isPaying}
                   onClick={(e) => void handleCheckout(e)}
                   className="w-full min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {isPaying ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                      <span>{paymentStatus || 'Verifying Pi Payment...'}</span>
+                      <span>{paymentStatus || 'Opening Pi Wallet.'}</span>
                     </>
                   ) : (
                     <>
                       <Lock className="w-4 h-4 text-[#FFC107]" />
-                      <span>Pay {cartTotalPi.toFixed(2)} Pi - Escrow</span>
+                      <span>
+                        {isPiVerified
+                          ? `Pay ${cartTotalPi.toFixed(2)} Pi - Escrow`
+                          : 'Authenticate with Pi to Pay'}
+                      </span>
                     </>
                   )}
                 </button>

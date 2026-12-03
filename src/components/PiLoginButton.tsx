@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { signInWithPi } from '../lib/piAuth';
+import { getPiEnvironmentDiagnostics, signInWithPi } from '../lib/piAuth';
 
 export default function PiLoginButton({
   onSignedIn,
@@ -8,24 +8,31 @@ export default function PiLoginButton({
   onSignedIn?: (u: { uid: string; username: string }) => void;
 }) {
   const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState('');
   const [error, setError] = useState('');
 
   async function handle() {
+    if (loading) return;
     setLoading(true);
     setError('');
+    setStatus('Waiting for Pi authentication.');
     try {
-      const s = await signInWithPi();
+      const s = await signInWithPi((diagStatus) => setStatus(diagStatus));
+      setStatus('Authentication successful.');
       onSignedIn?.({ uid: s.uid, username: s.username });
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : 'Pi login failed';
+      setStatus('');
       setError(message || 'Pi login failed');
     } finally {
       setLoading(false);
     }
   }
 
+  const diag = getPiEnvironmentDiagnostics();
+
   return (
-    <div>
+    <div className="space-y-2">
       <button
         type="button"
         onClick={handle}
@@ -39,9 +46,19 @@ export default function PiLoginButton({
             π
           </span>
         )}
-        <span>{loading ? 'Connecting to Pi...' : 'Login with Pi'}</span>
+        <span>{loading ? status || 'Waiting for Pi authentication.' : 'Login with Pi'}</span>
       </button>
-      {error && <p className="mt-2 text-xs font-medium text-rose-600">{error}</p>}
+      <p className="text-[11px] text-[#645E72]">
+        {status ||
+          (diag.sdkLoaded
+            ? diag.initialized
+              ? 'Pi SDK ready.'
+              : 'Initializing Pi.'
+            : 'Pi SDK loading.')}{' '}
+        · Env: {diag.sandbox ? 'Sandbox' : 'Pi Testnet'}
+        {!diag.isHostedFrame ? ' · Open in Pi Browser App' : ''}
+      </p>
+      {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
     </div>
   );
 }

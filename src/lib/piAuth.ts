@@ -1,7 +1,7 @@
 declare global {
   interface Window {
     Pi?: {
-      init: (opts: { version: string }) => Promise<void> | void;
+      init: (opts: { version: string; sandbox?: boolean }) => Promise<void> | void;
       authenticate: (
         scopes: string[],
         onIncompletePaymentFound: (payment: any) => void
@@ -24,47 +24,155 @@ declare global {
   }
 }
 
-const APP_STUDIO_LOGIN =
-  'https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login';
 const PI_AUTH_TIMEOUT_MS = 60000;
+
+export type PiAuthDiagnosticStatus =
+  | 'Pi SDK loading.'
+  | 'Pi SDK ready.'
+  | 'Initializing Pi.'
+  | 'Waiting for Pi authentication.'
+  | 'Authentication successful.';
 
 export type PiSession = {
   sessionToken: string;
   uid: string;
   username: string;
-  accessToken?: string;
-  appStudioVerified?: boolean;
-  authenticatedAt?: number;
+  accessToken: string;
+  authenticatedAt: number;
 };
 
+export interface PiEnvironmentDiagnostics {
+  sdkLoaded: boolean;
+  initialized: boolean;
+  sandbox: boolean;
+  isPiBrowser: boolean;
+  isHostedFrame: boolean;
+  authenticated: boolean;
+  verified: boolean;
+}
+
+let activePiSession: PiSession | null = null;
 let piInitPromise: Promise<void> | null = null;
+let piInitialized = false;
+let piLoginInFlight: Promise<PiSession> | null = null;
 
-async function waitForPiSdk(timeoutMs = 4000): Promise<NonNullable<Window['Pi']>> {
-  if (typeof window === 'undefined') {
-    throw new Error('Pi SDK requires a browser environment');
+export function isPiSandboxEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const ancestors = window.location.ancestorOrigins;
+    if (ancestors) {
+      for (let i = 0; i < ancestors.length; i += 1) {
+        if (ancestors[i].includes('sandbox.minepi.com')) return true;
+      }
+    }
+  } catch {
+    // ignore cross-origin ancestor inspection errors
   }
-  if (window.Pi) return window.Pi;
+  const host = window.location.hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1') return true;
+  return new URLSearchParams(window.location.search).get('sandbox') === 'true';
+}
 
+export function isPiBrowserEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent.toLowerCase();
+  return ua.includes('pibrowser') || ua.includes('pinet');
+}
+
+export function isPiInitialized(): boolean {
+  return piInitialized;
+}
+
+export function getPiSession(): PiSession | null {
+  if (activePiSession) return activePiSession;
+  if (typeof window !== 'undefined' && window.__AFOMI_PI_SESSION__) {
+    return window.__AFOMI_PI_SESSION__;
+  }
+  return null;
+}
+
+export function getPiEnvironmentDiagnostics(): PiEnvironmentDiagnostics {
+  const sdkLoaded = typeof window !== 'undefined' && Boolean(window.Pi);
+  const sandbox = isPiSandboxEnvironment();
+  const isPiBrowser = isPiBrowserEnvironment();
+  const isHostedFrame =
+    typeof window !== 'undefined' ? window.parent !== window : false;
+  const session = getPiSession();
+  const authenticated = Boolean(
+    session?.accessToken && session?.uid && session?.username
+  );
+  const verified = Boolean(sdkLoaded && piInitialized && authenticated && !sandbox);
+
+  return {
+    sdkLoaded,
+    initialized: piInitialized,
+    sandbox,
+    isPiBrowser,
+    isHostedFrame,
+    authenticated,
+    verified,
+  };
+}
+
+export function isPiVerifiedEnvironment(): boolean {
+  return getPiEnvironmentDiagnostics().verified;
+}
+
+async function waitForPiSdk(
+  onStatus?: (status: PiAuthDiagnosticStatus) => void,
+  timeoutMs = 5000
+): Promise<NonNullable<Window['Pi']>> {
+  if (typeof window === 'undefined') {
+    throw new Error('Pi SDK requires a browser environment.');
+  }
+  if (window.Pi) {
+    onStatus?.('Pi SDK ready.');
+    return window.Pi;
+  }
+
+  onStatus?.('Pi SDK loading.');
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await new Promise((r) => setTimeout(r, 80));
-    if (window.Pi) return window.Pi;
+    if (window.Pi) {
+      onStatus?.('Pi SDK ready.');
+      return window.Pi;
+    }
   }
-  throw new Error('Pi SDK not loaded');
+  throw new Error(
+    'Pi SDK failed to load from https://sdk.minepi.com/pi-sdk.js. Check network/CSP and reload inside Pi Browser.'
+  );
 }
 
-export async function initPi(): Promise<void> {
+export async function initPi(
+  onStatus?: (status: PiAuthDiagnosticStatus) => void
+): Promise<void> {
   if (typeof window === 'undefined') return;
+  if (piInitialized && window.Pi) {
+    onStatus?.('Pi SDK ready.');
+    return;
+  }
   if (piInitPromise) return piInitPromise;
+
   piInitPromise = (async () => {
     try {
-      const Pi = await waitForPiSdk();
-      await Pi.init({ version: '2.0' });
+      const Pi = await waitForPiSdk(onStatus);
+      onStatus?.('Initializing Pi.');
+      const sandbox = isPiSandboxEnvironment();
+      await Pi.init({ version: '2.0', sandbox });
+      piInitialized = true;
+      onStatus?.('Pi SDK ready.');
     } catch (err) {
+      piInitialized = false;
       piInitPromise = null;
+      console.error(
+        'Pi.init error:',
+        err instanceof Error ? err.message : String(err)
+      );
       throw err;
     }
   })();
+
   return piInitPromise;
 }
 
@@ -72,100 +180,151 @@ export function onIncompletePaymentFound(payment: {
   identifier?: string;
   transaction?: { txid?: string };
 }) {
-  console.log('Ignoring stale incomplete payment', payment?.identifier);
+  const paymentId =
+    typeof payment?.identifier === 'string' ? payment.identifier.trim() : '';
+  const txid =
+    typeof payment?.transaction?.txid === 'string'
+      ? payment.transaction.txid.trim()
+      : '';
+
+  console.log('Pi incomplete payment callback received:', paymentId || '(none)');
+
+  if (paymentId && txid) {
+    // Only complete payments that actually have an on-chain txid; never throw inside SDK callback.
+    void fetch('/api/pi/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentId, txid }),
+    }).catch((err) => {
+      console.log(
+        'Incomplete payment server completion notice:',
+        err instanceof Error ? err.message : String(err)
+      );
+    });
+    return;
+  }
+
   try {
-    if (typeof sessionStorage !== 'undefined' && payment?.identifier) {
-      sessionStorage.setItem('afomi_stale_payment', payment.identifier);
+    if (typeof sessionStorage !== 'undefined' && paymentId) {
+      sessionStorage.setItem('afomi_stale_payment', paymentId);
     }
   } catch {
     // ignore storage errors
   }
-  return;
 }
 
-async function authenticateWithTimeout(
+function formatAuthError(err: unknown): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+      ? err
+      : 'Pi authentication failed.';
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('cancel') || lower.includes('reject')) {
+    return 'Pi authentication was cancelled. Tap Login with Pi to try again.';
+  }
+  if (lower.includes('pinet')) {
+    return 'Payments scope requires opening AFOMI inside the official Pi Browser app container.';
+  }
+  if (lower.includes('timed out')) {
+    const diag = getPiEnvironmentDiagnostics();
+    if (!diag.isHostedFrame) {
+      return 'Pi authentication timed out (no Pi host bridge detected). Open AFOMI from Pi Browser via your registered Pi App / Develop / PiNet link rather than a standalone tab.';
+    }
+    return 'Pi authentication timed out waiting for consent. Ensure Pi Browser is signed in, clear Pi Browser cache if stale, and tap Login with Pi again.';
+  }
+  return raw;
+}
+
+function invokeOfficialAuthenticate(
   Pi: NonNullable<Window['Pi']>,
-  timeoutMs = PI_AUTH_TIMEOUT_MS
-) {
+  onStatus?: (status: PiAuthDiagnosticStatus) => void
+): Promise<PiSession> {
+  onStatus?.('Waiting for Pi authentication.');
   let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Pi.authenticate(['username', 'payments'], onIncompletePaymentFound),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Pi authentication timed out (60s). Please tap again.')),
-          timeoutMs
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
 
-function fireAndForgetAppStudioVerify(accessToken: string, session: PiSession) {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    void fetch(APP_STUDIO_LOGIN, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({ accessToken }),
+  const authPromise = Pi.authenticate(
+    ['username', 'payments'],
+    onIncompletePaymentFound
+  );
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const diag = getPiEnvironmentDiagnostics();
+      console.error('Pi.authenticate timeout diagnostics:', {
+        sdkLoaded: diag.sdkLoaded,
+        initialized: diag.initialized,
+        sandbox: diag.sandbox,
+        isPiBrowser: diag.isPiBrowser,
+        isHostedFrame: diag.isHostedFrame,
+      });
+      reject(new Error('Pi authentication timed out waiting for consent popup.'));
+    }, PI_AUTH_TIMEOUT_MS);
+  });
+
+  return Promise.race([authPromise, timeoutPromise])
+    .then((auth) => {
+      const accessToken =
+        typeof auth?.accessToken === 'string' ? auth.accessToken.trim() : '';
+      const uid =
+        typeof auth?.user?.uid === 'string' ? auth.user.uid.trim() : '';
+      const username =
+        typeof auth?.user?.username === 'string'
+          ? auth.user.username.trim()
+          : '';
+
+      if (!accessToken || !uid || !username) {
+        throw new Error(
+          'Pi authentication response missing verified user credentials.'
+        );
+      }
+
+      const session: PiSession = {
+        sessionToken: `pi_sdk_${Date.now()}`,
+        uid,
+        username,
+        accessToken,
+        authenticatedAt: Date.now(),
+      };
+      activePiSession = session;
+      if (typeof window !== 'undefined') {
+        window.__AFOMI_PI_SESSION__ = session;
+      }
+      onStatus?.('Authentication successful.');
+      return session;
     })
-      .then(async (res) => {
-        if (!res.ok) {
-          console.log('AppStudio auth failed', res.status);
-          return;
-        }
-        const data = await res.json().catch(() => ({}));
-        if (data?.sessionToken) session.sessionToken = String(data.sessionToken);
-        if (data?.user?.uid) session.uid = String(data.user.uid);
-        if (data?.user?.username) session.username = String(data.user.username);
-        session.appStudioVerified = Boolean(
-          data?.user?.uid || data?.user?.username || data?.sessionToken
-        );
-      })
-      .catch((err) => {
-        console.log('AppStudio auth failed', err);
-      })
-      .finally(() => clearTimeout(timer));
-  } catch (err) {
-    console.log('AppStudio auth failed', err);
-  }
+    .catch((err) => {
+      const message = formatAuthError(err);
+      console.error('Pi.authenticate error:', message);
+      throw new Error(message);
+    })
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+    });
 }
 
-let piLoginInFlight: Promise<PiSession> | null = null;
-
-export async function afomiPiLogin(): Promise<PiSession> {
+export async function afomiPiLogin(
+  onStatus?: (status: PiAuthDiagnosticStatus) => void
+): Promise<PiSession> {
   if (piLoginInFlight) return piLoginInFlight;
-  piLoginInFlight = (async () => {
-    await initPi();
-    const Pi = window.Pi;
-    if (!Pi) throw new Error('Pi SDK unavailable');
 
-    const auth = await authenticateWithTimeout(Pi, PI_AUTH_TIMEOUT_MS);
-    const accessToken = auth?.accessToken;
-    const sdkUid = auth?.user?.uid ? String(auth.user.uid) : '';
-    const sdkUsername = auth?.user?.username ? String(auth.user.username) : '';
-    if (!accessToken) throw new Error('No accessToken returned by Pi authentication');
+  const run = async (): Promise<PiSession> => {
+    // Call Pi.authenticate directly inside user gesture turn when already initialized.
+    if (piInitialized && typeof window !== 'undefined' && window.Pi) {
+      return await invokeOfficialAuthenticate(window.Pi, onStatus);
+    }
 
-    const session: PiSession = {
-      sessionToken: `pi_sdk_${Date.now()}`,
-      uid: sdkUid || 'pi-authenticated-user',
-      username: sdkUsername || 'Pioneer',
-      accessToken,
-      appStudioVerified: false,
-      authenticatedAt: Date.now(),
-    };
-    window.__AFOMI_PI_SESSION__ = session;
+    await initPi(onStatus);
+    const Pi = typeof window !== 'undefined' ? window.Pi : undefined;
+    if (!Pi) {
+      throw new Error('Pi SDK is unavailable. Open AFOMI inside Pi Browser.');
+    }
+    return await invokeOfficialAuthenticate(Pi, onStatus);
+  };
 
-    // App Studio POST is non-blocking, fire-and-forget only — NEVER awaited before Pay/approve
-    fireAndForgetAppStudioVerify(accessToken, session);
-
-    return session;
-  })();
-
+  piLoginInFlight = run();
   try {
     return await piLoginInFlight;
   } finally {
@@ -173,19 +332,20 @@ export async function afomiPiLogin(): Promise<PiSession> {
   }
 }
 
-export async function signInWithPi(): Promise<PiSession> {
-  return afomiPiLogin();
+export async function signInWithPi(
+  onStatus?: (status: PiAuthDiagnosticStatus) => void
+): Promise<PiSession> {
+  return afomiPiLogin(onStatus);
 }
 
-export async function loginWithPi(): Promise<PiSession> {
-  return afomiPiLogin();
-}
-
-export function getPiSession(): PiSession | null {
-  return typeof window !== 'undefined' ? (window.__AFOMI_PI_SESSION__ ?? null) : null;
+export async function loginWithPi(
+  onStatus?: (status: PiAuthDiagnosticStatus) => void
+): Promise<PiSession> {
+  return afomiPiLogin(onStatus);
 }
 
 export function signOutPi() {
+  activePiSession = null;
   if (typeof window !== 'undefined') {
     window.__AFOMI_PI_SESSION__ = null;
   }

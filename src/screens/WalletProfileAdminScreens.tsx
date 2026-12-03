@@ -429,6 +429,10 @@ export const ProfilePage: React.FC = () => {
     user,
     isCeo,
     isAdminUnlocked,
+    isPiVerified,
+    piDiagnosticStatus,
+    piAuthError,
+    piDiagnostics,
     piAuthLoading,
     loginWithPi,
     navigate,
@@ -510,35 +514,42 @@ export const ProfilePage: React.FC = () => {
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-extrabold text-[#1A1625]">Pi Network Account (TESTNET)</span>
-            {user?.piAuthenticated ? (
+            {isPiVerified ? (
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                Connected
+                PI VERIFIED TESTNET
               </span>
             ) : (
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-                Not Connected
+                Not Authenticated
               </span>
             )}
           </div>
-          {user?.piAuthenticated ? (
+          {isPiVerified ? (
             <p className="text-xs text-[#645E72] tabular-nums">
-              Username: <strong className="text-[#1A1625]">{user.piUsername}</strong> · UID: {user.piUid} · Wallet:{' '}
-              {user.piWalletAddress ? `${user.piWalletAddress.slice(0, 10)}...` : 'Testnet'}
+              Username: <strong className="text-[#1A1625]">{user?.piUsername}</strong> · UID: {user?.piUid} · Wallet:{' '}
+              {user?.piWalletAddress ? `${user.piWalletAddress.slice(0, 10)}...` : 'Testnet'}
             </p>
           ) : (
-            <p className="text-xs text-[#645E72]">
-              Authenticate with Pi Testnet (username, payments, wallet_address) to unlock Escrow payments.
-            </p>
+            <div className="space-y-1">
+              <p className="text-xs text-[#645E72]">
+                Authenticate with Pi Testnet (username, payments) to enable Escrow payments.
+              </p>
+              <p className="text-[11px] text-[#645E72]">
+                {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'} · Bridge:{' '}
+                {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+              </p>
+              {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
+            </div>
           )}
         </div>
-        {!user?.piAuthenticated && (
+        {!isPiVerified && (
           <button
             type="button"
             disabled={piAuthLoading}
-            onClick={() => loginWithPi()}
+            onClick={() => void loginWithPi()}
             className="min-h-[42px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
           >
-            {piAuthLoading ? 'Authenticating...' : 'Login with Pi'}
+            {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
           </button>
         )}
       </div>

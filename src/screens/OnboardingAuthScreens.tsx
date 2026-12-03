@@ -295,7 +295,7 @@ export const AuthScreen: React.FC = () => {
 };
 
 export const KycScreen: React.FC = () => {
-  const { user, completeKyc, navigate } = useAfomi();
+  const { user, isPiVerified, completeKyc, navigate } = useAfomi();
   const [name, setName] = useState(user?.name || 'Amara Nwosu');
   const [country, setCountry] = useState(user?.country || 'Nigeria');
   const [city, setCity] = useState(user?.city || 'Lagos');
@@ -334,9 +334,9 @@ export const KycScreen: React.FC = () => {
           Verify your identity to unlock your KYC Verified badge, higher-paying tasks, and Marketplace selling.
         </p>
 
-        {user?.piAuthenticated && (
+        {isPiVerified && (
           <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800">
-            <span className="font-bold">Pi Testnet Connected:</span> {user.piUsername} ({user.piWalletAddress?.slice(0, 14)}...)
+            <span className="font-bold">Pi Testnet Connected:</span> {user?.piUsername} ({user?.piWalletAddress?.slice(0, 14)}...)
           </div>
         )}
 

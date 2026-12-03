@@ -40,6 +40,12 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
     tasks,
     submissions,
     user,
+    isPiVerified,
+    piDiagnosticStatus,
+    piAuthError,
+    piDiagnostics,
+    piAuthLoading,
+    loginWithPi,
     feeRate,
     adminSettings,
     navigate,
@@ -84,11 +90,11 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying) return;
+    if (isPaying || !isPiVerified) return;
     const pricePi = Number(task.pricePi ?? task.payPerWorker);
     setIsPaying(true);
     setPayingTaskId(task.id);
-    setPaymentStatus('Initializing Pi Wallet.');
+    setPaymentStatus('Opening Pi Wallet.');
     setPayError('');
     let alertMessage = '';
     try {
@@ -352,13 +358,15 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                       </button>
                       <button
                         type="button"
-                        disabled={isPaying}
+                        disabled={!isPiVerified || isPaying}
                         onClick={(e) => void handlePayEscrow(e, task)}
-                        className="min-h-[42px] px-3 py-2 rounded-xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] text-xs font-bold whitespace-nowrap cursor-pointer"
+                        className="min-h-[42px] px-3 py-2 rounded-xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-50 text-[#2B1F00] text-xs font-bold whitespace-nowrap cursor-pointer"
                       >
                         {isPaying && payingTaskId === task.id
-                          ? paymentStatus || 'Verifying Pi Payment...'
-                          : `Pay ${Number(task.pricePi ?? task.payPerWorker).toFixed(2)} Pi - Escrow`}
+                          ? paymentStatus || 'Opening Pi Wallet.'
+                          : isPiVerified
+                          ? `Pay ${Number(task.pricePi ?? task.payPerWorker).toFixed(2)} Pi - Escrow`
+                          : 'Auth Pi First'}
                       </button>
                       <button
                         type="button"
@@ -523,10 +531,30 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                 </div>
               </div>
 
-              {user?.piAuthenticated && (
+              {isPiVerified ? (
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>PI VERIFIED TESTNET</span>
+                  <span>PI VERIFIED TESTNET · {user?.piUsername}</span>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <span className="text-xs font-bold text-amber-900">
+                      Step 1: Authenticate with Pi first to enable Escrow Pay.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={piAuthLoading}
+                      onClick={() => void loginWithPi()}
+                      className="min-h-[38px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-amber-900/80">
+                    {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
+                  </p>
+                  {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
                 </div>
               )}
 
@@ -538,9 +566,9 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                 )}
                 <button
                   type="button"
-                  disabled={isPaying}
+                  disabled={!isPiVerified || isPaying}
                   onClick={(e) => void handlePayEscrow(e, selectedTask)}
-                  className="w-full min-h-[46px] rounded-2xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-60 text-[#2B1F00] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full min-h-[46px] rounded-2xl bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-50 text-[#2B1F00] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   {isPaying && payingTaskId === selectedTask.id ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -549,8 +577,10 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
                   )}
                   <span>
                     {isPaying && payingTaskId === selectedTask.id
-                      ? paymentStatus || 'Verifying Pi Payment...'
-                      : `Pay ${Number(selectedTask.pricePi ?? selectedTask.payPerWorker).toFixed(2)} Pi - Escrow`}
+                      ? paymentStatus || 'Opening Pi Wallet.'
+                      : isPiVerified
+                      ? `Pay ${Number(selectedTask.pricePi ?? selectedTask.payPerWorker).toFixed(2)} Pi - Escrow`
+                      : 'Authenticate with Pi to Pay'}
                   </span>
                 </button>
                 <button
@@ -683,6 +713,10 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
 export const PostTaskPage: React.FC = () => {
   const {
     user,
+    isPiVerified,
+    piDiagnosticStatus,
+    piAuthError,
+    piDiagnostics,
     availableBalance,
     feeRate,
     adminSettings,
@@ -731,9 +765,9 @@ export const PostTaskPage: React.FC = () => {
   const handlePayWithPi = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isPaying) return;
+    if (isPaying || !isPiVerified) return;
     setIsPaying(true);
-    setPaymentStatus('Initializing Pi Wallet.');
+    setPaymentStatus('Opening Pi Wallet.');
     setErrorMsg('');
     let alertMessage = '';
     try {
@@ -986,24 +1020,30 @@ export const PostTaskPage: React.FC = () => {
             </div>
           </div>
 
-          {user?.piAuthenticated ? (
+          {isPiVerified ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>PI VERIFIED TESTNET</span>
+              <span>PI VERIFIED TESTNET · {user?.piUsername}</span>
             </div>
           ) : (
-            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs font-bold text-amber-900">
-                Pi Browser will authenticate your Pi account automatically when you tap Pay.
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs font-bold text-amber-900">
+                  Step 1: Authenticate with Pi first to enable Escrow Pay.
+                </p>
+                <button
+                  type="button"
+                  disabled={piAuthLoading}
+                  onClick={() => void loginWithPi()}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  {piAuthLoading ? piDiagnosticStatus || 'Waiting for Pi authentication.' : 'Login with Pi'}
+                </button>
+              </div>
+              <p className="text-[11px] text-amber-900/80">
+                Status: {piDiagnosticStatus} · Bridge: {piDiagnostics.isHostedFrame ? 'Pi Host' : 'Standalone Tab'}
               </p>
-              <button
-                type="button"
-                disabled={piAuthLoading}
-                onClick={() => void loginWithPi()}
-                className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
-              >
-                {piAuthLoading ? 'Connecting...' : 'Login with Pi (Testnet)'}
-              </button>
+              {piAuthError && <p className="text-xs font-semibold text-rose-700">{piAuthError}</p>}
             </div>
           )}
 
@@ -1016,19 +1056,21 @@ export const PostTaskPage: React.FC = () => {
             <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
-                disabled={isPaying}
+                disabled={!isPiVerified || isPaying}
                 onClick={(e) => void handlePayWithPi(e)}
                 className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 {isPaying ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
-                    <span>{paymentStatus || 'Verifying Pi Payment...'}</span>
+                    <span>{paymentStatus || 'Opening Pi Wallet.'}</span>
                   </>
                 ) : (
                   <>
                     <ShieldCheck className="w-4 h-4 text-[#FFC107]" />
-                    <span>Pay {totalPay.toFixed(2)} Pi - Escrow</span>
+                    <span>
+                      {isPiVerified ? `Pay ${totalPay.toFixed(2)} Pi - Escrow` : 'Authenticate with Pi to Pay'}
+                    </span>
                   </>
                 )}
               </button>
