@@ -22,7 +22,7 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   // Health Check
-  app.get('/api/health', (_req, res) => {
+  const healthHandler = (_req: express.Request, res: express.Response) => {
     res.json({
       ok: true,
       app: 'AFOMI',
@@ -30,13 +30,17 @@ async function startServer() {
       sandbox: true,
       piApiConfigured: Boolean(getServerPiApiKey()),
     });
-  });
+  };
+  app.get('/api/health', healthHandler);
+  app.get('/.netlify/functions/health', healthHandler);
 
   // Pi Auth & Payment Endpoints
   app.post('/api/pi/login', handlePiLogin);
   app.post('/api/pi/logout', handlePiLogout);
   app.post('/api/pi/approve', handlePiApprove);
   app.post('/api/pi/complete', handlePiComplete);
+  app.post('/.netlify/functions/pi-approve', handlePiApprove);
+  app.post('/.netlify/functions/pi-complete', handlePiComplete);
 
   app.post('/api/pi/cancel', (req, res) => {
     const paymentId = sanitizeString(req.body?.paymentId, 128);

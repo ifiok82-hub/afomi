@@ -24,6 +24,16 @@
   status = 200
 
 [[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/:splat"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "frame-ancestors 'self' https://*.minepi.com https://*.pi.app https://*.pinet.com https://appstudio.minepi.com https://afomieqm0796.pinet.com https://afomii.netlify.app"

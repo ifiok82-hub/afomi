@@ -17,8 +17,13 @@ import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag } from '../components/AfomiUI';
 import { GENERATED_IMAGES } from '../data/seedData';
 import {
+  clearPaymentsScopeSession,
+  isPaymentsScopeError,
+} from '../lib/piAuth';
+import {
   clearStalePaymentStorage,
-  executePiPayment,
+  PAYMENTS_SCOPE_ALERT_MESSAGE,
+  payForTask,
   type PiPaymentPhase,
   resetPiPaymentLock,
 } from '../lib/piPayments';
@@ -120,7 +125,7 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
     try {
       clearStalePaymentStorage();
 
-      const outcome = await executePiPayment({
+      const outcome = await payForTask({
         amount: pricePi,
         memo: `AFOMI Task - ${task.title}`,
         metadata: {
@@ -136,13 +141,23 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
       });
 
       if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
-        const msg =
-          outcome.error ||
-          (outcome.expired
-            ? 'Payment expired. Task escrow was NOT funded — tap Pay again.'
-            : 'Payment was not completed. Tap Pay again.');
-        setPayError(msg);
-        alertMessage = msg;
+        const scopeMissing =
+          outcome.scopeMissing || isPaymentsScopeError(outcome.error);
+        if (scopeMissing) {
+          clearPaymentsScopeSession();
+          resetPiAuthState();
+          setPaymentStatus('');
+          setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+          alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+        } else {
+          const msg =
+            outcome.error ||
+            (outcome.expired
+              ? 'Payment expired. Task escrow was NOT funded — tap Pay again.'
+              : 'Payment was not completed. Tap Pay again.');
+          setPayError(msg);
+          alertMessage = msg;
+        }
       } else {
         const successMsg = 'Payment successful. Funds held in escrow!';
         showToast(successMsg, 'success');
@@ -150,11 +165,19 @@ export const TasksPage: React.FC<{ initialTaskId?: string | null }> = ({ initial
       }
     } catch (err: unknown) {
       console.error(err);
-      const msg =
-        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
-      setPaymentStatus('Payment failed.');
-      setPayError(msg);
-      alertMessage = msg;
+      if (isPaymentsScopeError(err)) {
+        clearPaymentsScopeSession();
+        resetPiAuthState();
+        setPaymentStatus('');
+        setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+        alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+      } else {
+        const msg =
+          err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+        setPaymentStatus('Payment failed.');
+        setPayError(msg);
+        alertMessage = msg;
+      }
     } finally {
       setIsPaying(false);
       setPayingTaskId(null);
@@ -841,7 +864,7 @@ export const PostTaskPage: React.FC = () => {
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
-      const outcome = await executePiPayment({
+      const outcome = await payForTask({
         amount: totalPay,
         memo: `AFOMI Task Escrow: ${cleanTitle}`,
         metadata: {
@@ -857,12 +880,22 @@ export const PostTaskPage: React.FC = () => {
       });
 
       if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
-        alertMessage =
-          outcome.error ||
-          (outcome.expired
-            ? 'Payment expired. Task was NOT posted — tap Pay again.'
-            : 'Payment was not completed. Tap Pay again.');
-        setErrorMsg(alertMessage);
+        const scopeMissing =
+          outcome.scopeMissing || isPaymentsScopeError(outcome.error);
+        if (scopeMissing) {
+          clearPaymentsScopeSession();
+          resetPiAuthState();
+          setPaymentStatus('');
+          alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+          setErrorMsg(PAYMENTS_SCOPE_ALERT_MESSAGE);
+        } else {
+          alertMessage =
+            outcome.error ||
+            (outcome.expired
+              ? 'Payment expired. Task was NOT posted — tap Pay again.'
+              : 'Payment was not completed. Tap Pay again.');
+          setErrorMsg(alertMessage);
+        }
       } else {
         recordVerifiedTask(
           {
@@ -883,10 +916,18 @@ export const PostTaskPage: React.FC = () => {
       }
     } catch (err) {
       console.error(err);
-      setPaymentStatus('Payment failed.');
-      alertMessage =
-        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
-      setErrorMsg(alertMessage);
+      if (isPaymentsScopeError(err)) {
+        clearPaymentsScopeSession();
+        resetPiAuthState();
+        setPaymentStatus('');
+        alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+        setErrorMsg(PAYMENTS_SCOPE_ALERT_MESSAGE);
+      } else {
+        setPaymentStatus('Payment failed.');
+        alertMessage =
+          err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+        setErrorMsg(alertMessage);
+      }
     } finally {
       setIsPaying(false);
     }
@@ -1079,7 +1120,7 @@ export const PostTaskPage: React.FC = () => {
             <div className="text-xs text-[#645E72] space-y-1 pt-2 border-t border-[#E7E3EE]">
               <div>Task: {title}</div>
               <div>Spots Open Immediately: {totalWorkers}/{totalWorkers}</div>
-              <div>Flow: Pi.createPayment → /api/pi/approve → /api/pi/complete</div>
+              <div>Flow: Pi.createPayment → /.netlify/functions/pi-approve → /.netlify/functions/pi-complete</div>
             </div>
           </div>
 

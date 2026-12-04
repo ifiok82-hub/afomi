@@ -18,8 +18,13 @@ import {
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag, PiValue } from '../components/AfomiUI';
 import {
+  clearPaymentsScopeSession,
+  isPaymentsScopeError,
+} from '../lib/piAuth';
+import {
   clearStalePaymentStorage,
-  executePiPayment,
+  PAYMENTS_SCOPE_ALERT_MESSAGE,
+  payForProduct,
   type PiPaymentPhase,
   resetPiPaymentLock,
 } from '../lib/piPayments';
@@ -155,7 +160,7 @@ export const MarketplaceScreen: React.FC<{
 
       const firstProductId = cart.length === 1 ? cart[0].product.id : 'market-cart';
       const memo = `AFOMI Marketplace Escrow (${cart.length} item${cart.length > 1 ? 's' : ''})`;
-      const outcome = await executePiPayment({
+      const outcome = await payForProduct({
         amount: cartTotalPi,
         memo,
         metadata: {
@@ -173,13 +178,23 @@ export const MarketplaceScreen: React.FC<{
       });
 
       if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
-        const msg =
-          outcome.error ||
-          (outcome.expired
-            ? 'Payment expired. Product was NOT unlocked — tap Pay again.'
-            : 'Payment was not completed. Product was NOT unlocked.');
-        setPayError(msg);
-        alertMessage = msg;
+        const scopeMissing =
+          outcome.scopeMissing || isPaymentsScopeError(outcome.error);
+        if (scopeMissing) {
+          clearPaymentsScopeSession();
+          resetPiAuthState();
+          setPaymentStatus('');
+          setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+          alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+        } else {
+          const msg =
+            outcome.error ||
+            (outcome.expired
+              ? 'Payment expired. Product was NOT unlocked — tap Pay again.'
+              : 'Payment was not completed. Product was NOT unlocked.');
+          setPayError(msg);
+          alertMessage = msg;
+        }
       } else {
         recordVerifiedOrders(
           cart,
@@ -192,11 +207,19 @@ export const MarketplaceScreen: React.FC<{
       }
     } catch (err: unknown) {
       console.error(err);
-      const msg =
-        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
-      setPaymentStatus('Payment failed.');
-      setPayError(msg);
-      alertMessage = msg;
+      if (isPaymentsScopeError(err)) {
+        clearPaymentsScopeSession();
+        resetPiAuthState();
+        setPaymentStatus('');
+        setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+        alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+      } else {
+        const msg =
+          err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+        setPaymentStatus('Payment failed.');
+        setPayError(msg);
+        alertMessage = msg;
+      }
     } finally {
       setIsPaying(false);
     }
@@ -221,7 +244,7 @@ export const MarketplaceScreen: React.FC<{
 
       const price = Number(product.pricePi);
       const memo = `AFOMI Product - ${product.title || product.name}`;
-      const outcome = await executePiPayment({
+      const outcome = await payForProduct({
         amount: price,
         memo,
         metadata: {
@@ -237,13 +260,23 @@ export const MarketplaceScreen: React.FC<{
       });
 
       if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
-        const msg =
-          outcome.error ||
-          (outcome.expired
-            ? 'Payment expired. Product was NOT unlocked — tap Pay again.'
-            : 'Payment was not completed. Product was NOT unlocked.');
-        setPayError(msg);
-        alertMessage = msg;
+        const scopeMissing =
+          outcome.scopeMissing || isPaymentsScopeError(outcome.error);
+        if (scopeMissing) {
+          clearPaymentsScopeSession();
+          resetPiAuthState();
+          setPaymentStatus('');
+          setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+          alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+        } else {
+          const msg =
+            outcome.error ||
+            (outcome.expired
+              ? 'Payment expired. Product was NOT unlocked — tap Pay again.'
+              : 'Payment was not completed. Product was NOT unlocked.');
+          setPayError(msg);
+          alertMessage = msg;
+        }
       } else {
         recordVerifiedOrders(
           [{ product, quantity: 1 }],
@@ -256,11 +289,19 @@ export const MarketplaceScreen: React.FC<{
       }
     } catch (err: unknown) {
       console.error(err);
-      const msg =
-        err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
-      setPaymentStatus('Payment failed.');
-      setPayError(msg);
-      alertMessage = msg;
+      if (isPaymentsScopeError(err)) {
+        clearPaymentsScopeSession();
+        resetPiAuthState();
+        setPaymentStatus('');
+        setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+        alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+      } else {
+        const msg =
+          err instanceof Error ? err.message : 'Payment was not completed. Tap Pay again.';
+        setPaymentStatus('Payment failed.');
+        setPayError(msg);
+        alertMessage = msg;
+      }
     } finally {
       setIsPaying(false);
     }

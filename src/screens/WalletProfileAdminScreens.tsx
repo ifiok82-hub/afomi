@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, PiValue } from '../components/AfomiUI';
+import { clearPaymentsScopeSession } from '../lib/piAuth';
 import { EscrowStatus, EscrowTransaction } from '../types/afomi';
 
 export const EscrowWalletPage: React.FC = () => {
@@ -435,6 +436,7 @@ export const ProfilePage: React.FC = () => {
     piDiagnostics,
     piAuthLoading,
     loginWithPi,
+    resetPiAuthState,
     navigate,
     logout,
     deleteMyAccount,
@@ -556,7 +558,7 @@ export const ProfilePage: React.FC = () => {
             </div>
           )}
         </div>
-        {!isPiVerified && (
+        {!isPiVerified ? (
           <button
             type="button"
             disabled={isAuthInProgress}
@@ -564,6 +566,19 @@ export const ProfilePage: React.FC = () => {
             className="min-h-[42px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-300 disabled:text-slate-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
           >
             {isAuthInProgress ? 'Waiting for Pi...' : 'Login with Pi'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={isAuthInProgress}
+            onClick={(e) => {
+              clearPaymentsScopeSession();
+              resetPiAuthState();
+              void handlePiAuthClick(e);
+            }}
+            className="min-h-[38px] px-3.5 rounded-xl border border-[#E7E3EE] bg-white hover:bg-[#FAF8FC] text-[#6A1B9A] text-xs font-bold whitespace-nowrap cursor-pointer"
+          >
+            Re-authenticate Pi
           </button>
         )}
       </div>

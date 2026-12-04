@@ -29,6 +29,7 @@ declare global {
 
 const PI_AUTH_TIMEOUT_MS = 30000;
 export const PI_USER_STORAGE_KEY = 'afomi_pi_user';
+export const PI_PAYMENTS_SCOPE_KEY = 'afomi_payments_scope';
 
 export type PiAuthDiagnosticStatus =
   | 'Pi SDK loading.'
@@ -42,6 +43,7 @@ export type PiSession = {
   uid: string;
   username: string;
   accessToken: string;
+  scopes: string[];
   authenticatedAt: number;
 };
 
@@ -85,17 +87,66 @@ export function isPiInitialized(): boolean {
   return piInitialized || (typeof window !== 'undefined' && Boolean(window.__afomi_pi_inited));
 }
 
+export function isPaymentsScopeError(errOrMsg: unknown): boolean {
+  const msg =
+    errOrMsg instanceof Error
+      ? errOrMsg.message
+      : typeof errOrMsg === 'string'
+      ? errOrMsg
+      : errOrMsg && typeof errOrMsg === 'object' && 'message' in errOrMsg
+      ? String((errOrMsg as { message: unknown }).message)
+      : '';
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('payments" scope') ||
+    lower.includes('payments scope') ||
+    lower.includes('without "payments"') ||
+    lower.includes('payments permission')
+  );
+}
+
+export function clearPaymentsScopeSession(): void {
+  activePiSession = null;
+  if (typeof window !== 'undefined') {
+    window.__afomi_authing = false;
+    window.__afomi_authPromise = null;
+    window.__AFOMI_PI_SESSION__ = null;
+    try {
+      window.sessionStorage.removeItem(PI_USER_STORAGE_KEY);
+      window.sessionStorage.removeItem(PI_PAYMENTS_SCOPE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      window.localStorage.removeItem('afomi_paymentId');
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
 export function readStoredPiSession(): PiSession | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.sessionStorage.getItem(PI_USER_STORAGE_KEY);
     if (!raw) return null;
+    const scopeFlag = window.sessionStorage.getItem(PI_PAYMENTS_SCOPE_KEY);
     const parsed = JSON.parse(raw) as Partial<PiSession>;
     const uid = typeof parsed?.uid === 'string' ? parsed.uid.trim() : '';
     const username = typeof parsed?.username === 'string' ? parsed.username.trim() : '';
     const accessToken =
       typeof parsed?.accessToken === 'string' ? parsed.accessToken.trim() : '';
-    if (!uid || !username || !accessToken) return null;
+    const scopes = Array.isArray(parsed?.scopes)
+      ? parsed.scopes.filter((s): s is string => typeof s === 'string')
+      : [];
+
+    if (!uid || !username || !accessToken || !scopes.includes('payments') || scopeFlag !== 'true') {
+      // Old session without payments scope — clear it immediately
+      window.sessionStorage.removeItem(PI_USER_STORAGE_KEY);
+      window.sessionStorage.removeItem(PI_PAYMENTS_SCOPE_KEY);
+      return null;
+    }
+
     return {
       sessionToken:
         typeof parsed?.sessionToken === 'string' && parsed.sessionToken
@@ -104,6 +155,7 @@ export function readStoredPiSession(): PiSession | null {
       uid,
       username,
       accessToken,
+      scopes,
       authenticatedAt:
         typeof parsed?.authenticatedAt === 'number' ? parsed.authenticatedAt : Date.now(),
     };
@@ -112,9 +164,35 @@ export function readStoredPiSession(): PiSession | null {
   }
 }
 
+export function hasPaymentsScope(): boolean {
+  const session = readStoredPiSession();
+  return Boolean(
+    session &&
+      Array.isArray(session.scopes) &&
+      session.scopes.includes('payments') &&
+      typeof window !== 'undefined' &&
+      window.sessionStorage.getItem(PI_PAYMENTS_SCOPE_KEY) === 'true'
+  );
+}
+
 export function getPiSession(): PiSession | null {
-  if (activePiSession) return activePiSession;
-  if (typeof window !== 'undefined' && window.__AFOMI_PI_SESSION__) {
+  if (
+    activePiSession &&
+    Array.isArray(activePiSession.scopes) &&
+    activePiSession.scopes.includes('payments') &&
+    (typeof window === 'undefined' ||
+      window.sessionStorage.getItem(PI_PAYMENTS_SCOPE_KEY) === 'true')
+  ) {
+    return activePiSession;
+  }
+  activePiSession = null;
+  if (
+    typeof window !== 'undefined' &&
+    window.__AFOMI_PI_SESSION__ &&
+    Array.isArray(window.__AFOMI_PI_SESSION__.scopes) &&
+    window.__AFOMI_PI_SESSION__.scopes.includes('payments') &&
+    window.sessionStorage.getItem(PI_PAYMENTS_SCOPE_KEY) === 'true'
+  ) {
     activePiSession = window.__AFOMI_PI_SESSION__;
     return activePiSession;
   }
@@ -130,20 +208,26 @@ export function getPiSession(): PiSession | null {
 }
 
 function persistPiSession(session: PiSession): void {
-  activePiSession = session;
+  const normalized: PiSession = {
+    ...session,
+    scopes: ['username', 'payments'],
+  };
+  activePiSession = normalized;
   if (typeof window !== 'undefined') {
-    window.__AFOMI_PI_SESSION__ = session;
+    window.__AFOMI_PI_SESSION__ = normalized;
     try {
       window.sessionStorage.setItem(
         PI_USER_STORAGE_KEY,
         JSON.stringify({
-          uid: session.uid,
-          username: session.username,
-          accessToken: session.accessToken,
-          sessionToken: session.sessionToken,
-          authenticatedAt: session.authenticatedAt,
+          uid: normalized.uid,
+          username: normalized.username,
+          accessToken: normalized.accessToken,
+          sessionToken: normalized.sessionToken,
+          scopes: normalized.scopes,
+          authenticatedAt: normalized.authenticatedAt,
         })
       );
+      window.sessionStorage.setItem(PI_PAYMENTS_SCOPE_KEY, 'true');
     } catch {
       // ignore storage errors
     }
@@ -157,7 +241,11 @@ export function getPiEnvironmentDiagnostics(): PiEnvironmentDiagnostics {
   const isPiBrowser = isPiBrowserEnvironment();
   const session = getPiSession();
   const authenticated = Boolean(
-    session?.accessToken && session?.uid && session?.username
+    session?.accessToken &&
+      session?.uid &&
+      session?.username &&
+      Array.isArray(session.scopes) &&
+      session.scopes.includes('payments')
   );
   const verified = Boolean(sdkLoaded && initialized && authenticated && !sandbox);
 
@@ -279,12 +367,14 @@ export async function afomiPiLogin(
     throw new Error('Open in Pi Browser');
   }
 
-  // Reuse stored auth from memory or sessionStorage so Pi.authenticate is never called redundantly
+  // Reuse stored auth only when it includes payments scope
   const existingSession = getPiSession();
   if (
     existingSession?.uid &&
     existingSession?.username &&
-    existingSession?.accessToken
+    existingSession?.accessToken &&
+    Array.isArray(existingSession.scopes) &&
+    existingSession.scopes.includes('payments')
   ) {
     if (!window.__afomi_pi_inited) {
       await initPi(onStatus);
@@ -336,6 +426,7 @@ export async function afomiPiLogin(
         uid,
         username,
         accessToken,
+        scopes: ['username', 'payments'],
         authenticatedAt: Date.now(),
       };
       persistPiSession(session);
@@ -356,6 +447,62 @@ export async function afomiPiLogin(
   return window.__afomi_authPromise;
 }
 
+export async function ensurePaymentsScope(
+  onStatus?: (status: PiAuthDiagnosticStatus) => void
+): Promise<PiSession> {
+  if (typeof window === 'undefined' || !window.Pi) {
+    if (typeof window !== 'undefined') {
+      window.alert('Open in Pi Browser');
+    }
+    throw new Error('Open in Pi Browser');
+  }
+
+  try {
+    const raw = window.sessionStorage.getItem(PI_USER_STORAGE_KEY);
+    const scopeFlag = window.sessionStorage.getItem(PI_PAYMENTS_SCOPE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<PiSession>;
+      if (
+        saved &&
+        typeof saved.uid === 'string' &&
+        saved.uid.trim() &&
+        typeof saved.username === 'string' &&
+        saved.username.trim() &&
+        typeof saved.accessToken === 'string' &&
+        saved.accessToken.trim() &&
+        Array.isArray(saved.scopes) &&
+        saved.scopes.includes('payments') &&
+        scopeFlag === 'true'
+      ) {
+        const valid: PiSession = {
+          sessionToken:
+            typeof saved.sessionToken === 'string' && saved.sessionToken
+              ? saved.sessionToken
+              : `pi_sdk_${Date.now()}`,
+          uid: saved.uid.trim(),
+          username: saved.username.trim(),
+          accessToken: saved.accessToken.trim(),
+          scopes: saved.scopes,
+          authenticatedAt:
+            typeof saved.authenticatedAt === 'number' ? saved.authenticatedAt : Date.now(),
+        };
+        activePiSession = valid;
+        window.__AFOMI_PI_SESSION__ = valid;
+        if (!window.__afomi_pi_inited) {
+          await initPi(onStatus);
+        }
+        return valid;
+      }
+    }
+  } catch {
+    // clear corrupted session below
+  }
+
+  // Old session without payments scope — clear it before re-authenticating
+  clearPaymentsScopeSession();
+  return afomiPiLogin(onStatus);
+}
+
 export async function signInWithPi(
   onStatus?: (status: PiAuthDiagnosticStatus) => void
 ): Promise<PiSession> {
@@ -369,19 +516,9 @@ export async function loginWithPi(
 }
 
 export function resetPiAuthLock(): void {
-  activePiSession = null;
-  if (typeof window !== 'undefined') {
-    window.__afomi_authing = false;
-    window.__afomi_authPromise = null;
-    window.__AFOMI_PI_SESSION__ = null;
-    try {
-      window.sessionStorage.removeItem(PI_USER_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }
+  clearPaymentsScopeSession();
 }
 
 export function signOutPi(): void {
-  resetPiAuthLock();
+  clearPaymentsScopeSession();
 }

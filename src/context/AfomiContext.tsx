@@ -570,6 +570,7 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const logout = () => {
     signOutPi();
     setPiAuthError('');
+    setPiDiagnosticStatus('Pi SDK ready.');
     setPiDiagnostics(getPiEnvironmentDiagnostics());
     void fetch('/api/pi/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
     setState((prev) => ({ ...prev, user: null, adminPinUnlocked: false, route: 'auth' }));

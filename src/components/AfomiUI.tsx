@@ -20,8 +20,13 @@ import {
 import { useAfomi } from '../context/AfomiContext';
 import { AFOMI_LOGO_URL } from '../data/seedData';
 import {
+  clearPaymentsScopeSession,
+  isPaymentsScopeError,
+} from '../lib/piAuth';
+import {
   clearStalePaymentStorage,
   executePiPayment,
+  PAYMENTS_SCOPE_ALERT_MESSAGE,
   type PiPaymentPhase,
 } from '../lib/piPayments';
 import { AppRoute, EscrowStatus } from '../types/afomi';
@@ -222,6 +227,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
     piAuthLoading,
     piDiagnosticStatus,
     loginWithPi,
+    resetPiAuthState,
     completePiSignIn,
     adminSettings,
     cart,
@@ -306,19 +312,33 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
           completePiSignIn({ uid: session.uid, username: session.username }),
       });
       if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
-        alertMessage =
-          outcome.error ||
-          (outcome.expired
-            ? 'Payment expired. Tap Test 1.0 Pi Payment again.'
-            : 'Payment was not completed. Tap again.');
+        if (outcome.scopeMissing || isPaymentsScopeError(outcome.error)) {
+          clearPaymentsScopeSession();
+          resetPiAuthState();
+          setTestPhase('');
+          alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+        } else {
+          alertMessage =
+            outcome.error ||
+            (outcome.expired
+              ? 'Payment expired. Tap Test 1.0 Pi Payment again.'
+              : 'Payment was not completed. Tap again.');
+        }
       } else {
         alertMessage = 'Payment completed. 1.0 Pi Testnet transaction verified!';
       }
     } catch (err) {
       console.error(err);
-      setTestPhase('Payment failed.');
-      alertMessage =
-        err instanceof Error ? err.message : 'Payment was not completed. Tap again.';
+      if (isPaymentsScopeError(err)) {
+        clearPaymentsScopeSession();
+        resetPiAuthState();
+        setTestPhase('');
+        alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+      } else {
+        setTestPhase('Payment failed.');
+        alertMessage =
+          err instanceof Error ? err.message : 'Payment was not completed. Tap again.';
+      }
     } finally {
       setTestingPi(false);
     }

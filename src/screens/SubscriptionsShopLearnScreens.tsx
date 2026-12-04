@@ -20,8 +20,13 @@ import { useAfomi } from '../context/AfomiContext';
 import { AfomiImage, EscrowStatusBadge, FundsLockedTag } from '../components/AfomiUI';
 import { GENERATED_IMAGES } from '../data/seedData';
 import {
+  clearPaymentsScopeSession,
+  isPaymentsScopeError,
+} from '../lib/piAuth';
+import {
   clearStalePaymentStorage,
   executePiPayment,
+  PAYMENTS_SCOPE_ALERT_MESSAGE,
   type PiPaymentPhase,
   resetPiPaymentLock,
 } from '../lib/piPayments';
@@ -359,13 +364,23 @@ export const SubscriptionsPage: React.FC = () => {
                           completePiSignIn({ uid: session.uid, username: session.username }),
                       });
                       if (!outcome.ok || !outcome.paymentId || !outcome.txid) {
-                        const msg =
-                          outcome.error ||
-                          (outcome.expired
-                            ? 'Payment expired. Subscription was NOT activated — tap Pay again.'
-                            : 'Payment was not completed. Tap Pay again.');
-                        setPayError(msg);
-                        alertMessage = msg;
+                        const scopeMissing =
+                          outcome.scopeMissing || isPaymentsScopeError(outcome.error);
+                        if (scopeMissing) {
+                          clearPaymentsScopeSession();
+                          resetPiAuthState();
+                          setPaymentStatus('');
+                          setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+                          alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+                        } else {
+                          const msg =
+                            outcome.error ||
+                            (outcome.expired
+                              ? 'Payment expired. Subscription was NOT activated — tap Pay again.'
+                              : 'Payment was not completed. Tap Pay again.');
+                          setPayError(msg);
+                          alertMessage = msg;
+                        }
                       } else {
                         recordVerifiedSubscription(approvingPlan.id, {
                           paymentId: outcome.paymentId,
@@ -376,13 +391,21 @@ export const SubscriptionsPage: React.FC = () => {
                       }
                     } catch (err) {
                       console.error(err);
-                      setPaymentStatus('Payment failed.');
-                      const msg =
-                        err instanceof Error
-                          ? err.message
-                          : 'Payment was not completed. Tap Pay again.';
-                      setPayError(msg);
-                      alertMessage = msg;
+                      if (isPaymentsScopeError(err)) {
+                        clearPaymentsScopeSession();
+                        resetPiAuthState();
+                        setPaymentStatus('');
+                        setPayError(PAYMENTS_SCOPE_ALERT_MESSAGE);
+                        alertMessage = PAYMENTS_SCOPE_ALERT_MESSAGE;
+                      } else {
+                        setPaymentStatus('Payment failed.');
+                        const msg =
+                          err instanceof Error
+                            ? err.message
+                            : 'Payment was not completed. Tap Pay again.';
+                        setPayError(msg);
+                        alertMessage = msg;
+                      }
                     } finally {
                       setIsPaying(false);
                     }

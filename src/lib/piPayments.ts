@@ -1,7 +1,8 @@
 import {
-  afomiPiLogin,
-  getPiSession,
+  clearPaymentsScopeSession,
+  ensurePaymentsScope,
   initPi,
+  isPaymentsScopeError,
   isPiBrowserEnvironment,
   isPiInitialized,
   resetPiAuthLock,
@@ -33,11 +34,25 @@ export interface PiPaymentOutcome {
   txid?: string;
   cancelled?: boolean;
   expired?: boolean;
+  scopeMissing?: boolean;
   phase?: PiPaymentPhase;
   error?: string;
 }
 
 export { isPiBrowserEnvironment };
+
+export const PAYMENTS_SCOPE_ALERT_MESSAGE =
+  'Your old login did not include Payments permission. Tap Login with Pi again and tap Allow for Payments.';
+
+const API_BASE = '/.netlify/functions';
+
+function getApiUrl(fnName: 'pi-approve' | 'pi-complete' | 'health'): string {
+  const path = `${API_BASE}/${fnName}`;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${path}`;
+  }
+  return path;
+}
 
 const APPROVE_TIMEOUT_MS = 4200;
 const COMPLETE_TIMEOUT_MS = 8000;
@@ -119,7 +134,7 @@ async function checkServerPaymentState(paymentId: string): Promise<{
 }> {
   try {
     const { ok, data } = await fetchJsonWithTimeout(
-      '/api/pi/approve',
+      getApiUrl('pi-approve'),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -153,7 +168,7 @@ async function approvePaymentOnce(paymentId: string): Promise<void> {
   const approvalPromise = (async () => {
     try {
       const { ok, status, data } = await fetchJsonWithTimeout(
-        '/api/pi/approve',
+        getApiUrl('pi-approve'),
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -232,7 +247,7 @@ async function completePaymentOnce(paymentId: string, txid: string): Promise<voi
   const completionPromise = (async () => {
     try {
       const res = await fetchJsonWithTimeout(
-        '/api/pi/complete',
+        getApiUrl('pi-complete'),
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -276,7 +291,7 @@ export async function fetchPiBackendStatus(): Promise<{
   keySource?: string | null;
 }> {
   try {
-    const res = await fetch('/api/health');
+    const res = await fetch(getApiUrl('health'));
     if (!res.ok) {
       return { ok: false, network: 'testnet', sandbox: false, piApiConfigured: false };
     }
@@ -345,12 +360,26 @@ export async function executePiPayment(
       await initPi((s) => onPhase?.(s));
     }
 
-    let session = getPiSession();
-    if (!session || !session.accessToken || !session.uid || !session.username) {
-      onPhase?.('Waiting for Pi authentication.');
-      session = await afomiPiLogin((s) => onPhase?.(s));
-      params.onAuthenticated?.(session);
+    onPhase?.('Waiting for Pi authentication.');
+    const session = await ensurePaymentsScope((s) => onPhase?.(s));
+    if (
+      !session ||
+      !session.accessToken ||
+      !session.uid ||
+      !session.username ||
+      !Array.isArray(session.scopes) ||
+      !session.scopes.includes('payments')
+    ) {
+      clearPaymentsScopeSession();
+      onPhase?.('Payment failed.');
+      return {
+        ok: false,
+        scopeMissing: true,
+        phase: 'Payment failed.',
+        error: PAYMENTS_SCOPE_ALERT_MESSAGE,
+      };
     }
+    params.onAuthenticated?.(session);
 
     if (window.__afomi_paying) {
       throw new Error('Payment already in progress');
@@ -492,6 +521,18 @@ export async function executePiPayment(
                     : typeof error === 'string'
                     ? error
                     : 'Payment failed.';
+                if (isPaymentsScopeError(msg)) {
+                  clearPaymentsScopeSession();
+                  onPhase?.('Payment failed.');
+                  resolveOnce({
+                    ok: false,
+                    paymentId: payment?.identifier || undefined,
+                    scopeMissing: true,
+                    phase: 'Payment failed.',
+                    error: PAYMENTS_SCOPE_ALERT_MESSAGE,
+                  });
+                  return;
+                }
                 const isExpired = msg.toLowerCase().includes('expired');
                 const nextPhase: PiPaymentPhase = isExpired
                   ? 'Payment expired.'
@@ -516,6 +557,17 @@ export async function executePiPayment(
               console.log('Pi.createPayment rejected:', err);
               clearStalePaymentStorage();
               const msg = err instanceof Error ? err.message : 'Payment failed.';
+              if (isPaymentsScopeError(msg)) {
+                clearPaymentsScopeSession();
+                onPhase?.('Payment failed.');
+                resolveOnce({
+                  ok: false,
+                  scopeMissing: true,
+                  phase: 'Payment failed.',
+                  error: PAYMENTS_SCOPE_ALERT_MESSAGE,
+                });
+                return;
+              }
               const isExpired = msg.toLowerCase().includes('expired');
               const nextPhase: PiPaymentPhase = isExpired
                 ? 'Payment expired.'
@@ -533,6 +585,16 @@ export async function executePiPayment(
           console.log('Pi.createPayment sync throw:', syncErr);
           clearStalePaymentStorage();
           onPhase?.('Payment failed.');
+          if (isPaymentsScopeError(syncErr)) {
+            clearPaymentsScopeSession();
+            resolveOnce({
+              ok: false,
+              scopeMissing: true,
+              phase: 'Payment failed.',
+              error: PAYMENTS_SCOPE_ALERT_MESSAGE,
+            });
+            return;
+          }
           resolveOnce({
             ok: false,
             phase: 'Payment failed.',
@@ -549,6 +611,15 @@ export async function executePiPayment(
     }
     clearStalePaymentStorage();
     onPhase?.('Payment failed.');
+    if (isPaymentsScopeError(err)) {
+      clearPaymentsScopeSession();
+      return {
+        ok: false,
+        scopeMissing: true,
+        phase: 'Payment failed.',
+        error: PAYMENTS_SCOPE_ALERT_MESSAGE,
+      };
+    }
     return {
       ok: false,
       phase: 'Payment failed.',
@@ -556,4 +627,18 @@ export async function executePiPayment(
         err instanceof Error ? err.message : 'Tap Pay again for a fresh payment.',
     };
   }
+}
+
+export async function payForProduct(
+  params: PiPaymentCallbacks
+): Promise<PiPaymentOutcome> {
+  await ensurePaymentsScope((s) => params.onPhase?.(s));
+  return executePiPayment(params);
+}
+
+export async function payForTask(
+  params: PiPaymentCallbacks
+): Promise<PiPaymentOutcome> {
+  await ensurePaymentsScope((s) => params.onPhase?.(s));
+  return executePiPayment(params);
 }
