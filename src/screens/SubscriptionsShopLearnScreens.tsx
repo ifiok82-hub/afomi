@@ -40,6 +40,7 @@ export const SubscriptionsPage: React.FC = () => {
     availableBalance,
     piAuthLoading,
     loginWithPi,
+    resetPiAuthState,
     completePiSignIn,
     recordVerifiedSubscription,
     confirmSubscriptionDelivery,
@@ -52,6 +53,35 @@ export const SubscriptionsPage: React.FC = () => {
   const [isPaying, setIsPaying] = useState(false);
   const [paymentStatus, setPaymentStatus] = useState<PiPaymentPhase | ''>('');
   const [payError, setPayError] = useState('');
+
+  const isAuthInProgress =
+    piAuthLoading || (typeof window !== 'undefined' && Boolean(window.__afomi_authing));
+
+  const handlePiAuthClick = async (e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    if (piAuthLoading || (typeof window !== 'undefined' && window.__afomi_authing)) {
+      return;
+    }
+    const res = await loginWithPi();
+    if (!res.ok && res.error) {
+      setTimeout(() => window.alert(res.error), 0);
+    }
+  };
+
+  const handleResetPayment = () => {
+    if (typeof window !== 'undefined') {
+      window.__afomi_authing = false;
+      window.__afomi_authPromise = null;
+    }
+    clearStalePaymentStorage();
+    resetPiPaymentLock();
+    resetPiAuthState();
+    setIsPaying(false);
+    setPaymentStatus('');
+    setPayError('');
+    localStorage.removeItem('afomi_paymentId');
+  };
 
   const categories = ['All', 'Education', 'Foodstuff', 'Design', 'Airtime/Data', 'Fashion', 'Services'];
 
@@ -277,13 +307,11 @@ export const SubscriptionsPage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={async () => {
-                      const res = await loginWithPi();
-                      if (!res.ok && res.error) window.alert(res.error);
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-[#6A1B9A] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                    disabled={isAuthInProgress || isPaying}
+                    onClick={(e) => void handlePiAuthClick(e)}
+                    className="px-3 py-1.5 rounded-lg bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-300 disabled:text-slate-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                   >
-                    {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
+                    {isAuthInProgress ? 'Waiting for Pi...' : 'Login with Pi'}
                   </button>
                 </div>
                 <p className="text-[11px] text-amber-900/80">
@@ -302,8 +330,12 @@ export const SubscriptionsPage: React.FC = () => {
               <div className="flex gap-3">
                 <button
                   type="button"
-                  disabled={isPaying}
+                  disabled={isPaying || (!isPiVerified && isAuthInProgress)}
                   onClick={async (e) => {
+                    if (!isPiVerified) {
+                      await handlePiAuthClick(e);
+                      return;
+                    }
                     e.preventDefault();
                     e.stopPropagation();
                     if (isPaying || !approvingPlan) return;
@@ -360,10 +392,14 @@ export const SubscriptionsPage: React.FC = () => {
                   }}
                   className="flex-1 min-h-[46px] rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-300 disabled:text-slate-600 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  {isPaying && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {(isPaying || (!isPiVerified && isAuthInProgress)) && (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  )}
                   <span>
                     {isPaying
                       ? paymentStatus || 'Opening Pi Wallet.'
+                      : !isPiVerified && isAuthInProgress
+                      ? 'Waiting for Pi...'
                       : isPiVerified
                       ? `Pay ${approvingPlan.pricePi.toFixed(2)} Pi - Escrow`
                       : 'Authenticate with Pi to Pay'}
@@ -380,15 +416,7 @@ export const SubscriptionsPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setIsPaying(false);
-                  setPaymentStatus('');
-                  setPayError('');
-                  resetPiPaymentLock();
-                  localStorage.removeItem('afomi_paymentId');
-                  sessionStorage.clear();
-                  window.location.reload();
-                }}
+                onClick={handleResetPayment}
                 className="w-full min-h-[38px] rounded-xl border border-[#E7E3EE] bg-white text-xs font-semibold text-[#645E72] hover:text-[#1A1625] cursor-pointer"
               >
                 Cancel / Reset

@@ -21,10 +21,14 @@ declare global {
     };
     __AFOMI_PI_SESSION__?: PiSession | null;
     __afomi_paying?: boolean;
+    __afomi_authing?: boolean;
+    __afomi_authPromise?: Promise<PiSession> | null;
+    __afomi_pi_inited?: boolean;
   }
 }
 
 const PI_AUTH_TIMEOUT_MS = 30000;
+export const PI_USER_STORAGE_KEY = 'afomi_pi_user';
 
 export type PiAuthDiagnosticStatus =
   | 'Pi SDK loading.'
@@ -53,7 +57,6 @@ export interface PiEnvironmentDiagnostics {
 let activePiSession: PiSession | null = null;
 let piInitPromise: Promise<void> | null = null;
 let piInitialized = false;
-let piLoginInFlight: Promise<PiSession> | null = null;
 
 export function isPiSandboxEnvironment(): boolean {
   if (typeof window === 'undefined') return false;
@@ -79,30 +82,88 @@ export function isPiBrowserEnvironment(): boolean {
 }
 
 export function isPiInitialized(): boolean {
-  return piInitialized;
+  return piInitialized || (typeof window !== 'undefined' && Boolean(window.__afomi_pi_inited));
+}
+
+export function readStoredPiSession(): PiSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PI_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PiSession>;
+    const uid = typeof parsed?.uid === 'string' ? parsed.uid.trim() : '';
+    const username = typeof parsed?.username === 'string' ? parsed.username.trim() : '';
+    const accessToken =
+      typeof parsed?.accessToken === 'string' ? parsed.accessToken.trim() : '';
+    if (!uid || !username || !accessToken) return null;
+    return {
+      sessionToken:
+        typeof parsed?.sessionToken === 'string' && parsed.sessionToken
+          ? parsed.sessionToken
+          : `pi_sdk_${Date.now()}`,
+      uid,
+      username,
+      accessToken,
+      authenticatedAt:
+        typeof parsed?.authenticatedAt === 'number' ? parsed.authenticatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function getPiSession(): PiSession | null {
   if (activePiSession) return activePiSession;
   if (typeof window !== 'undefined' && window.__AFOMI_PI_SESSION__) {
-    return window.__AFOMI_PI_SESSION__;
+    activePiSession = window.__AFOMI_PI_SESSION__;
+    return activePiSession;
+  }
+  const stored = readStoredPiSession();
+  if (stored) {
+    activePiSession = stored;
+    if (typeof window !== 'undefined') {
+      window.__AFOMI_PI_SESSION__ = stored;
+    }
+    return stored;
   }
   return null;
 }
 
+function persistPiSession(session: PiSession): void {
+  activePiSession = session;
+  if (typeof window !== 'undefined') {
+    window.__AFOMI_PI_SESSION__ = session;
+    try {
+      window.sessionStorage.setItem(
+        PI_USER_STORAGE_KEY,
+        JSON.stringify({
+          uid: session.uid,
+          username: session.username,
+          accessToken: session.accessToken,
+          sessionToken: session.sessionToken,
+          authenticatedAt: session.authenticatedAt,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
 export function getPiEnvironmentDiagnostics(): PiEnvironmentDiagnostics {
   const sdkLoaded = typeof window !== 'undefined' && Boolean(window.Pi);
+  const initialized = isPiInitialized();
   const sandbox = isPiSandboxEnvironment();
   const isPiBrowser = isPiBrowserEnvironment();
   const session = getPiSession();
   const authenticated = Boolean(
     session?.accessToken && session?.uid && session?.username
   );
-  const verified = Boolean(sdkLoaded && piInitialized && authenticated && !sandbox);
+  const verified = Boolean(sdkLoaded && initialized && authenticated && !sandbox);
 
   return {
     sdkLoaded,
-    initialized: piInitialized,
+    initialized,
     sandbox,
     isPiBrowser,
     authenticated,
@@ -119,7 +180,7 @@ async function waitForPiSdk(
   timeoutMs = 3500
 ): Promise<NonNullable<Window['Pi']>> {
   if (typeof window === 'undefined') {
-    throw new Error('Open in Pi Browser, not Chrome.');
+    throw new Error('Open in Pi Browser');
   }
   if (window.Pi) {
     onStatus?.('Pi SDK ready.');
@@ -135,14 +196,16 @@ async function waitForPiSdk(
       return window.Pi;
     }
   }
-  throw new Error('Open in Pi Browser, not Chrome.');
+  throw new Error('Open in Pi Browser');
 }
 
 export async function initPi(
   onStatus?: (status: PiAuthDiagnosticStatus) => void
 ): Promise<void> {
   if (typeof window === 'undefined') return;
-  if (piInitialized && window.Pi) {
+  if ((piInitialized || window.__afomi_pi_inited) && window.Pi) {
+    piInitialized = true;
+    window.__afomi_pi_inited = true;
     onStatus?.('Pi SDK ready.');
     return;
   }
@@ -151,13 +214,20 @@ export async function initPi(
   piInitPromise = (async () => {
     try {
       const Pi = await waitForPiSdk(onStatus);
+      if (window.__afomi_pi_inited) {
+        piInitialized = true;
+        onStatus?.('Pi SDK ready.');
+        return;
+      }
       onStatus?.('Initializing Pi.');
       const sandbox = isPiSandboxEnvironment();
-      await Pi.init(sandbox ? { version: '2.0', sandbox: true } : { version: '2.0' });
+      await Pi.init({ version: '2.0', sandbox });
       piInitialized = true;
+      window.__afomi_pi_inited = true;
       onStatus?.('Pi SDK ready.');
     } catch (err) {
       piInitialized = false;
+      window.__afomi_pi_inited = false;
       piInitPromise = null;
       console.error(
         'Pi.init error:',
@@ -174,16 +244,7 @@ export function onIncompletePaymentFound(payment: {
   identifier?: string;
   transaction?: { txid?: string };
 }) {
-  const paymentId =
-    typeof payment?.identifier === 'string' ? payment.identifier.trim() : '';
-  console.log('Ignoring stale', paymentId || '(none)');
-  try {
-    if (typeof sessionStorage !== 'undefined' && paymentId) {
-      sessionStorage.setItem('afomi_stale_payment', paymentId);
-    }
-  } catch {
-    // ignore storage errors
-  }
+  console.log('Ignoring stale incomplete', payment?.identifier);
   return;
 }
 
@@ -208,39 +269,66 @@ function formatAuthError(err: unknown): string {
   return raw;
 }
 
-function invokeOfficialAuthenticate(
-  Pi: NonNullable<Window['Pi']>,
+export async function afomiPiLogin(
   onStatus?: (status: PiAuthDiagnosticStatus) => void
 ): Promise<PiSession> {
-  onStatus?.('Waiting for Pi authentication.');
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (typeof window === 'undefined' || !window.Pi) {
+    if (typeof window !== 'undefined') {
+      window.alert('Open in Pi Browser');
+    }
+    throw new Error('Open in Pi Browser');
+  }
 
-  const authPromise = Pi.authenticate(
-    ['username', 'payments'],
-    onIncompletePaymentFound
-  );
+  // Reuse stored auth from memory or sessionStorage so Pi.authenticate is never called redundantly
+  const existingSession = getPiSession();
+  if (
+    existingSession?.uid &&
+    existingSession?.username &&
+    existingSession?.accessToken
+  ) {
+    if (!window.__afomi_pi_inited) {
+      await initPi(onStatus);
+    }
+    onStatus?.('Authentication successful.');
+    return existingSession;
+  }
 
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error('Pi authentication timed out. Tap Login with Pi again.'));
-    }, PI_AUTH_TIMEOUT_MS);
-  });
+  if (window.__afomi_authing && window.__afomi_authPromise) {
+    console.log('Auth already in progress, ignoring duplicate');
+    return window.__afomi_authPromise;
+  }
 
-  return Promise.race([authPromise, timeoutPromise])
-    .then((auth) => {
+  window.__afomi_authing = true;
+
+  const run = async (): Promise<PiSession> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (!window.__afomi_pi_inited) {
+        onStatus?.('Initializing Pi.');
+        const sandbox = isPiSandboxEnvironment();
+        await window.Pi!.init({ version: '2.0', sandbox });
+        window.__afomi_pi_inited = true;
+        piInitialized = true;
+      }
+
+      onStatus?.('Waiting for Pi authentication.');
+      const auth = await Promise.race([
+        window.Pi!.authenticate(['username', 'payments'], onIncompletePaymentFound),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error('Pi authentication timed out. Tap Login with Pi again.'));
+          }, PI_AUTH_TIMEOUT_MS);
+        }),
+      ]);
+
       const accessToken =
         typeof auth?.accessToken === 'string' ? auth.accessToken.trim() : '';
-      const uid =
-        typeof auth?.user?.uid === 'string' ? auth.user.uid.trim() : '';
+      const uid = typeof auth?.user?.uid === 'string' ? auth.user.uid.trim() : '';
       const username =
-        typeof auth?.user?.username === 'string'
-          ? auth.user.username.trim()
-          : '';
+        typeof auth?.user?.username === 'string' ? auth.user.username.trim() : '';
 
       if (!accessToken || !uid || !username) {
-        throw new Error(
-          'Pi authentication response missing verified user credentials.'
-        );
+        throw new Error('Pi authentication response missing verified user credentials.');
       }
 
       const session: PiSession = {
@@ -250,49 +338,22 @@ function invokeOfficialAuthenticate(
         accessToken,
         authenticatedAt: Date.now(),
       };
-      activePiSession = session;
-      if (typeof window !== 'undefined') {
-        window.__AFOMI_PI_SESSION__ = session;
-      }
+      persistPiSession(session);
       onStatus?.('Authentication successful.');
       return session;
-    })
-    .catch((err) => {
+    } catch (err) {
       const message = formatAuthError(err);
       console.error('Pi.authenticate error:', message);
       throw new Error(message);
-    })
-    .finally(() => {
+    } finally {
       if (timer) clearTimeout(timer);
-    });
-}
-
-export async function afomiPiLogin(
-  onStatus?: (status: PiAuthDiagnosticStatus) => void
-): Promise<PiSession> {
-  if (typeof window === 'undefined' || !window.Pi) {
-    throw new Error('Open in Pi Browser, not Chrome');
-  }
-
-  if (piLoginInFlight) return piLoginInFlight;
-
-  const run = async (): Promise<PiSession> => {
-    if (!piInitialized) {
-      await initPi(onStatus);
+      window.__afomi_authing = false;
+      window.__afomi_authPromise = null;
     }
-    const Pi = window.Pi;
-    if (!Pi) {
-      throw new Error('Open in Pi Browser, not Chrome');
-    }
-    return await invokeOfficialAuthenticate(Pi, onStatus);
   };
 
-  piLoginInFlight = run();
-  try {
-    return await piLoginInFlight;
-  } finally {
-    piLoginInFlight = null;
-  }
+  window.__afomi_authPromise = run();
+  return window.__afomi_authPromise;
 }
 
 export async function signInWithPi(
@@ -308,13 +369,19 @@ export async function loginWithPi(
 }
 
 export function resetPiAuthLock(): void {
-  piLoginInFlight = null;
+  activePiSession = null;
+  if (typeof window !== 'undefined') {
+    window.__afomi_authing = false;
+    window.__afomi_authPromise = null;
+    window.__AFOMI_PI_SESSION__ = null;
+    try {
+      window.sessionStorage.removeItem(PI_USER_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
 }
 
-export function signOutPi() {
-  activePiSession = null;
-  piLoginInFlight = null;
-  if (typeof window !== 'undefined') {
-    window.__AFOMI_PI_SESSION__ = null;
-  }
+export function signOutPi(): void {
+  resetPiAuthLock();
 }

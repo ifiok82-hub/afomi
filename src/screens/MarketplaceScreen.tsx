@@ -53,6 +53,7 @@ export const MarketplaceScreen: React.FC<{
     nairaRate,
     piAuthLoading,
     loginWithPi,
+    resetPiAuthState,
     completePiSignIn,
     addToCart,
     updateCartQty,
@@ -112,14 +113,33 @@ export const MarketplaceScreen: React.FC<{
     [cart]
   );
 
+  const isAuthInProgress =
+    piAuthLoading || (typeof window !== 'undefined' && Boolean(window.__afomi_authing));
+
+  const handlePiAuthClick = async (e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    if (piAuthLoading || (typeof window !== 'undefined' && window.__afomi_authing)) {
+      return;
+    }
+    const res = await loginWithPi();
+    if (!res.ok && res.error) {
+      setTimeout(() => window.alert(res.error), 0);
+    }
+  };
+
   const handleResetPayment = () => {
+    if (typeof window !== 'undefined') {
+      window.__afomi_authing = false;
+      window.__afomi_authPromise = null;
+    }
+    clearStalePaymentStorage();
+    resetPiPaymentLock();
+    resetPiAuthState();
     setIsPaying(false);
     setPaymentStatus('');
     setPayError('');
-    resetPiPaymentLock();
     localStorage.removeItem('afomi_paymentId');
-    sessionStorage.clear();
-    window.location.reload();
   };
 
   const handleCheckout = async (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -570,13 +590,11 @@ export const MarketplaceScreen: React.FC<{
                     </span>
                     <button
                       type="button"
-                      onClick={async () => {
-                        const res = await loginWithPi();
-                        if (!res.ok && res.error) window.alert(res.error);
-                      }}
-                      className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                      disabled={isAuthInProgress || isPaying}
+                      onClick={(e) => void handlePiAuthClick(e)}
+                      className="min-h-[40px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-300 disabled:text-slate-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                     >
-                      {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
+                      {isAuthInProgress ? 'Waiting for Pi...' : 'Login with Pi'}
                     </button>
                   </div>
                   <p className="text-[11px] text-amber-900/80">
@@ -597,14 +615,23 @@ export const MarketplaceScreen: React.FC<{
                 <div className="flex flex-col sm:flex-row gap-3">
                   <button
                     type="button"
-                    disabled={isPaying}
-                    onClick={(e) => void handleBuyNow(e, selectedProduct)}
+                    disabled={isPaying || (!isPiVerified && isAuthInProgress)}
+                    onClick={(e) =>
+                      isPiVerified
+                        ? void handleBuyNow(e, selectedProduct)
+                        : void handlePiAuthClick(e)
+                    }
                     className="flex-1 min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {isPaying ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
                         <span>{paymentStatus || 'Opening Pi Wallet.'}</span>
+                      </>
+                    ) : !isPiVerified && isAuthInProgress ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
+                        <span>Waiting for Pi...</span>
                       </>
                     ) : (
                       <>
@@ -732,13 +759,11 @@ export const MarketplaceScreen: React.FC<{
                   <div className="space-y-1.5">
                     <button
                       type="button"
-                      onClick={async () => {
-                        const res = await loginWithPi();
-                        if (!res.ok && res.error) window.alert(res.error);
-                      }}
-                      className="w-full min-h-[42px] rounded-xl bg-[#FFC107] hover:bg-[#f0b400] text-[#2B1F00] font-bold text-xs cursor-pointer"
+                      disabled={isAuthInProgress || isPaying}
+                      onClick={(e) => void handlePiAuthClick(e)}
+                      className="w-full min-h-[42px] rounded-xl bg-[#FFC107] hover:bg-[#f0b400] disabled:bg-slate-200 disabled:text-slate-500 text-[#2B1F00] font-bold text-xs cursor-pointer"
                     >
-                      {piAuthLoading ? 'Waiting for Pi...' : 'Step 1: Login with Pi'}
+                      {isAuthInProgress ? 'Waiting for Pi...' : 'Step 1: Login with Pi'}
                     </button>
                     <p className="text-[11px] text-[#645E72]">
                       Status: {piDiagnosticStatus} · SDK: {piDiagnostics.sdkLoaded ? 'Ready' : 'Loading'}
@@ -755,14 +780,21 @@ export const MarketplaceScreen: React.FC<{
                 )}
                 <button
                   type="button"
-                  disabled={isPaying}
-                  onClick={(e) => void handleCheckout(e)}
+                  disabled={isPaying || (!isPiVerified && isAuthInProgress)}
+                  onClick={(e) =>
+                    isPiVerified ? void handleCheckout(e) : void handlePiAuthClick(e)
+                  }
                   className="w-full min-h-[48px] rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {isPaying ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
                       <span>{paymentStatus || 'Opening Pi Wallet.'}</span>
+                    </>
+                  ) : !isPiVerified && isAuthInProgress ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin text-[#FFC107]" />
+                      <span>Waiting for Pi...</span>
                     </>
                   ) : (
                     <>

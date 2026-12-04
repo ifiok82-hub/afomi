@@ -444,6 +444,21 @@ export const ProfilePage: React.FC = () => {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const isAuthInProgress =
+    piAuthLoading || (typeof window !== 'undefined' && Boolean(window.__afomi_authing));
+
+  const handlePiAuthClick = async (e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    if (piAuthLoading || (typeof window !== 'undefined' && window.__afomi_authing)) {
+      return;
+    }
+    const res = await loginWithPi();
+    if (!res.ok && res.error) {
+      setTimeout(() => window.alert(res.error), 0);
+    }
+  };
+
   const links = [
     { label: 'My Tasks', sub: 'Browse tasks & track submitted work', icon: CheckCircle2, route: 'tasks' as const },
     { label: 'My Orders', sub: 'Confirm delivery & Escrow protection', icon: ShoppingBag, route: 'market' as const },
@@ -544,13 +559,11 @@ export const ProfilePage: React.FC = () => {
         {!isPiVerified && (
           <button
             type="button"
-            onClick={async () => {
-              const res = await loginWithPi();
-              if (!res.ok && res.error) window.alert(res.error);
-            }}
-            className="min-h-[42px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+            disabled={isAuthInProgress}
+            onClick={(e) => void handlePiAuthClick(e)}
+            className="min-h-[42px] px-4 rounded-xl bg-[#6A1B9A] hover:bg-[#581482] disabled:bg-slate-300 disabled:text-slate-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
           >
-            {piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}
+            {isAuthInProgress ? 'Waiting for Pi...' : 'Login with Pi'}
           </button>
         )}
       </div>

@@ -11,8 +11,11 @@ export default function PiLoginButton({
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
 
+  const isAuthInProgress =
+    loading || (typeof window !== 'undefined' && Boolean(window.__afomi_authing));
+
   async function handle() {
-    if (loading) return;
+    if (isAuthInProgress) return;
     setLoading(true);
     setError('');
     setStatus('Waiting for Pi authentication.');
@@ -36,17 +39,17 @@ export default function PiLoginButton({
       <button
         type="button"
         onClick={handle}
-        disabled={loading}
+        disabled={isAuthInProgress}
         className="w-full min-h-[48px] px-4 py-3.5 rounded-2xl bg-[#6A1B9A] hover:bg-[#581482] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
       >
-        {loading ? (
+        {isAuthInProgress ? (
           <Loader2 className="w-5 h-5 animate-spin text-[#FFC107]" />
         ) : (
           <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#FFC107] text-[#2B1F00] font-extrabold text-xs">
             π
           </span>
         )}
-        <span>{loading ? status || 'Waiting for Pi authentication.' : 'Login with Pi'}</span>
+        <span>{isAuthInProgress ? status || 'Waiting for Pi...' : 'Login with Pi'}</span>
       </button>
       <p className="text-[11px] text-[#645E72]">
         {status ||

@@ -267,6 +267,21 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
   const [testingPi, setTestingPi] = useState(false);
   const [testPhase, setTestPhase] = useState<PiPaymentPhase | ''>('');
 
+  const isAuthInProgress =
+    piAuthLoading || (typeof window !== 'undefined' && Boolean(window.__afomi_authing));
+
+  const handlePiAuthClick = async (e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    if (piAuthLoading || (typeof window !== 'undefined' && window.__afomi_authing)) {
+      return;
+    }
+    const res = await loginWithPi();
+    if (!res.ok && res.error) {
+      setTimeout(() => window.alert(res.error), 0);
+    }
+  };
+
   const handleFooterTestPayment = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -540,26 +555,30 @@ export const AppShell: React.FC<{ children: React.ReactNode; onOpenCart?: () => 
           {!isPiVerified && (
             <button
               type="button"
-              onClick={async () => {
-                const res = await loginWithPi();
-                if (!res.ok && res.error) window.alert(res.error);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6A1B9A] hover:bg-[#581482] text-white font-bold cursor-pointer"
+              disabled={isAuthInProgress || testingPi}
+              onClick={(e) => void handlePiAuthClick(e)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6A1B9A] hover:bg-[#581482] disabled:opacity-50 text-white font-bold cursor-pointer"
             >
-              {piAuthLoading && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>{piAuthLoading ? 'Waiting for Pi...' : 'Login with Pi'}</span>
+              {isAuthInProgress && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{isAuthInProgress ? 'Waiting for Pi...' : 'Login with Pi'}</span>
             </button>
           )}
           <button
             type="button"
-            disabled={testingPi}
-            onClick={(e) => void handleFooterTestPayment(e)}
+            disabled={testingPi || (!isPiVerified && isAuthInProgress)}
+            onClick={(e) =>
+              isPiVerified ? void handleFooterTestPayment(e) : void handlePiAuthClick(e)
+            }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFC107] hover:bg-[#f0b400] disabled:opacity-50 text-[#2B1F00] font-bold cursor-pointer"
           >
-            {testingPi && <Loader2 className="w-3 h-3 animate-spin" />}
+            {(testingPi || (!isPiVerified && isAuthInProgress)) && (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            )}
             <span>
               {testingPi
                 ? testPhase || 'Opening Pi Wallet.'
+                : !isPiVerified && isAuthInProgress
+                ? 'Waiting for Pi...'
                 : isPiVerified
                 ? 'Test 1.0 Pi Payment'
                 : 'Auth & Test 1.0 Pi'}

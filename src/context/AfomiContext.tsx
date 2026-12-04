@@ -22,6 +22,7 @@ import {
   getPiEnvironmentDiagnostics,
   getPiSession,
   initPi,
+  resetPiAuthLock,
   signOutPi,
   type PiEnvironmentDiagnostics,
 } from '../lib/piAuth';
@@ -234,6 +235,7 @@ interface AfomiContextValue extends AfomiState {
   navigate: (route: AppRoute) => void;
   dismissSplash: () => void;
   loginWithPi: () => Promise<{ ok: boolean; error?: string }>;
+  resetPiAuthState: () => void;
   completePiSignIn: (piUser: { uid: string; username: string }) => void;
   loginAsCeo: () => void;
   completeKyc: (data: {
@@ -477,6 +479,26 @@ export const AfomiProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const completePiSignIn = (piUser: { uid: string; username: string }) => {
     applyVerifiedPiIdentity(piUser.uid, piUser.username);
+  };
+
+  const resetPiAuthState = () => {
+    resetPiAuthLock();
+    setPiAuthError('');
+    setPiDiagnosticStatus('Pi SDK ready.');
+    setPiDiagnostics(getPiEnvironmentDiagnostics());
+    setState((prev) => ({
+      ...prev,
+      piAuthLoading: false,
+      paymentPhase: null,
+      user: prev.user
+        ? {
+            ...prev.user,
+            piAuthenticated: false,
+            piUid: undefined,
+            piUsername: undefined,
+          }
+        : null,
+    }));
   };
 
   const loginWithPi = async (): Promise<{ ok: boolean; error?: string }> => {
@@ -1722,7 +1744,7 @@ Earn Pi with your own hand: translate African languages, verify retail prices, s
   };
 
   const isPiVerified = Boolean(
-    state.user?.piAuthenticated && piDiagnostics.verified
+    (state.user?.piAuthenticated || piDiagnostics.authenticated) && piDiagnostics.verified
   );
 
   const value: AfomiContextValue = {
@@ -1738,6 +1760,7 @@ Earn Pi with your own hand: translate African languages, verify retail prices, s
     navigate,
     dismissSplash,
     loginWithPi,
+    resetPiAuthState,
     completePiSignIn,
     loginAsCeo,
     completeKyc,
